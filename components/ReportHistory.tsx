@@ -29,7 +29,10 @@ import {
   Trash2,
   Unlock,
   X,
+  Download,
+  Camera,
 } from 'lucide-react';
+import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import {
   buildConsolidatedReportPDF,
   buildNormalReportPDF,
@@ -94,6 +97,8 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
 
   // Selected report for viewing in modal / printing
   const [viewingReport, setViewingReport] = useState<FinancialReport | null>(null);
+  const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<{ name: string; data: string; viewLink?: string } | null>(null);
+  const [downloadingReportId, setDownloadingReportId] = useState<string | null>(null);
 
   // Status message & dialogs
   const [statusMessage, setStatusMessage] = useState<{
@@ -402,6 +407,20 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
     const doc = buildConsolidatedReportPDF(consolidatedReport, settings);
     const safeComp = competenceLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
     doc.save(`ADGU_Relatorio_Geral_Consolidado_${safeComp}.pdf`);
+  };
+
+  const handleDownloadReportPhotos = async (r: FinancialReport) => {
+    if (!r.attachments || r.attachments.length === 0) return;
+    setDownloadingReportId(r.id);
+    try {
+      const cleanDate = (r.date || 'relatorio').replace(/\//g, '-');
+      const cleanInst = (r.institutionName || 'unidade').replace(/[^a-zA-Z0-9_-]/g, '_');
+      await downloadAllAttachments(r.attachments, `comprovante_${cleanInst}_${cleanDate}`);
+    } catch (err) {
+      console.error('Erro ao baixar fotos do relatório:', err);
+    } finally {
+      setDownloadingReportId(null);
+    }
   };
 
   const handleCopyNormalText = async (r: FinancialReport) => {
@@ -779,6 +798,22 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                         >
                           <FileDown size={13} /> PDF
                         </button>
+                        {report.attachments && report.attachments.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => handleDownloadReportPhotos(report)}
+                            disabled={downloadingReportId === report.id}
+                            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all disabled:opacity-50"
+                            title={`Baixar ${report.attachments.length} foto(s) anexada(s)`}
+                          >
+                            {downloadingReportId === report.id ? (
+                              <RefreshCw size={12} className="animate-spin" />
+                            ) : (
+                              <Download size={12} />
+                            )}
+                            Fotos ({report.attachments.length})
+                          </button>
+                        )}
                         {canManage(report) && onEdit && (
                           <button
                             type="button"
@@ -941,6 +976,23 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                   <FileDown size={12} /> Baixar PDF
                 </button>
 
+                {viewingReport.attachments && viewingReport.attachments.length > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadReportPhotos(viewingReport)}
+                    disabled={downloadingReportId === viewingReport.id}
+                    className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-[9px] font-black uppercase hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50"
+                    title="Baixar todas as fotos anexadas a este relatório"
+                  >
+                    {downloadingReportId === viewingReport.id ? (
+                      <RefreshCw size={12} className="animate-spin" />
+                    ) : (
+                      <Download size={12} />
+                    )}
+                    Baixar Fotos ({viewingReport.attachments.length})
+                  </button>
+                )}
+
                 <button
                   type="button"
                   onClick={() => window.print()}
@@ -960,12 +1012,81 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
             </div>
 
             {/* Conteúdo do Relatório Normal no Modal */}
-            <div className="flex-1 overflow-y-auto p-6 bg-slate-100/60">
+            <div className="flex-1 overflow-y-auto p-6 bg-slate-100/60 space-y-6">
               <PrintableReportView
                 report={mapToNormalReportData(viewingReport)}
                 settings={churchSettings}
                 forceMode="NORMAL"
               />
+
+              {/* Seção de Fotos Anexadas */}
+              {viewingReport.attachments && viewingReport.attachments.length > 0 && (
+                <div className="bg-white border border-slate-200 rounded-2xl p-6 shadow-sm space-y-4 max-w-[210mm] mx-auto print:hidden">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3 border-b border-slate-100">
+                    <div className="flex items-center gap-2">
+                      <Camera size={16} className="text-[#1d4ed8]" />
+                      <h4 className="text-xs font-black uppercase text-slate-800 tracking-wider">
+                        Fotos e Comprovantes Anexados ({viewingReport.attachments.length})
+                      </h4>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadReportPhotos(viewingReport)}
+                      disabled={downloadingReportId === viewingReport.id}
+                      className="flex items-center justify-center gap-1.5 px-3 py-1.5 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale disabled:opacity-50"
+                    >
+                      {downloadingReportId === viewingReport.id ? (
+                        <RefreshCw size={12} className="animate-spin" />
+                      ) : (
+                        <Download size={12} />
+                      )}
+                      Baixar Todas as Fotos
+                    </button>
+                  </div>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-4 gap-4">
+                    {viewingReport.attachments.map((at, idx) => (
+                      <div
+                        key={idx}
+                        className="relative rounded-2xl overflow-hidden aspect-square border border-slate-200 bg-slate-50 group hover:shadow-md transition-all"
+                      >
+                        <img
+                          src={at.data}
+                          alt={at.name || `Comprovante ${idx + 1}`}
+                          onClick={() => setSelectedPhotoPreview(at)}
+                          className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform"
+                        />
+                        <button
+                          type="button"
+                          onClick={() => downloadAttachment(at, `comprovante_${idx + 1}.jpg`)}
+                          title="Baixar esta foto"
+                          className="absolute top-2 left-2 z-10 p-2 bg-slate-900/80 hover:bg-[#1d4ed8] text-white rounded-xl transition-all shadow-md active-scale"
+                        >
+                          <Download size={13} />
+                        </button>
+                        <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 pointer-events-none group-hover:pointer-events-auto">
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPhotoPreview(at)}
+                            className="p-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 shadow-md"
+                            title="Visualizar em tamanho real"
+                          >
+                            <Eye size={14} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => downloadAttachment(at, `comprovante_${idx + 1}.jpg`)}
+                            className="px-2.5 py-1.5 bg-[#1d4ed8] text-white rounded-lg hover:bg-blue-800 shadow-md flex items-center gap-1 text-[9px] font-black uppercase"
+                            title="Baixar Foto"
+                          >
+                            <Download size={12} /> Baixar
+                          </button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -1069,6 +1190,45 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               >
                 Enviar Devolução
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Pré-visualização da Foto em Alta Resolução */}
+      {selectedPhotoPreview && (
+        <div className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2 truncate">
+                <Camera size={16} className="text-[#1d4ed8] shrink-0" />
+                <span className="text-xs font-black text-slate-800 uppercase truncate">
+                  {selectedPhotoPreview.name || 'Foto do Comprovante'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => downloadAttachment(selectedPhotoPreview, 'comprovante.jpg')}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale"
+                >
+                  <Download size={13} /> Baixar Foto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPhotoPreview(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200 rounded-xl transition-all"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 bg-slate-900/5 flex items-center justify-center min-h-[300px]">
+              <img
+                src={selectedPhotoPreview.data}
+                alt={selectedPhotoPreview.name || 'Comprovante'}
+                className="max-h-[75vh] max-w-full object-contain rounded-xl shadow-md"
+              />
             </div>
           </div>
         </div>

@@ -19,7 +19,10 @@ import {
   Printer,
   Cloud,
   ExternalLink,
+  Eye,
+  X,
 } from 'lucide-react';
+import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import { saveReport, getSettings, getTransactions, getUsers, getReports } from '../services/storageService';
 import { sendReportEmailToAdmin } from '../services/emailService';
 import {
@@ -141,6 +144,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const [googleError, setGoogleError] = useState<string | null>(null);
   const [isUploadingToDrive, setIsUploadingToDrive] = useState(false);
   const [authorIsDept, setAuthorIsDept] = useState(false);
+  const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<{ name: string; data: string; viewLink?: string } | null>(null);
+  const [isDownloadingAll, setIsDownloadingAll] = useState(false);
 
   useEffect(() => {
     getSettings().then((s) => {
@@ -448,6 +453,29 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       } catch (err) {
         console.warn('Não foi possível excluir o arquivo no Google Drive:', err);
       }
+    }
+  };
+
+  const handleDownloadSinglePhoto = async (
+    item: { name: string; data: string; viewLink?: string; type?: string },
+    index: number
+  ) => {
+    const ext = item.type?.includes('png') ? 'png' : item.type?.includes('pdf') ? 'pdf' : 'jpg';
+    const fallbackName = `comprovante_${index + 1}.${ext}`;
+    await downloadAttachment(item, fallbackName);
+  };
+
+  const handleDownloadAllPhotos = async () => {
+    if (attachments.length === 0 || isDownloadingAll) return;
+    setIsDownloadingAll(true);
+    try {
+      const refDate = date || 'relatorio';
+      const prefix = `comprovante_${refDate}`;
+      await downloadAllAttachments(attachments, prefix);
+    } catch (e) {
+      console.error('Erro ao baixar fotos:', e);
+    } finally {
+      setIsDownloadingAll(false);
     }
   };
 
@@ -1058,42 +1086,93 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </div>
             )}
 
+            {attachments.length > 0 && (
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/70 border border-blue-200/80 p-4 rounded-2xl">
+                <div className="flex items-center gap-2">
+                  <span className="w-2.5 h-2.5 rounded-full bg-[#1d4ed8] animate-pulse" />
+                  <span className="text-[10px] font-black text-slate-800 uppercase tracking-wider">
+                    Fotos e Comprovantes Anexados ({attachments.length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={handleDownloadAllPhotos}
+                  disabled={isDownloadingAll}
+                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-[9px] font-black uppercase tracking-wider shadow-sm active-scale transition-all disabled:opacity-50"
+                  title="Baixar todas as fotos anexadas"
+                >
+                  {isDownloadingAll ? (
+                    <RefreshCw size={13} className="animate-spin" />
+                  ) : (
+                    <Download size={13} />
+                  )}
+                  {isDownloadingAll ? 'Baixando Fotos...' : 'Baixar Todas as Fotos'}
+                </button>
+              </div>
+            )}
+
             <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
               {attachments.map((at, idx) => (
                 <div
                   key={idx}
-                  className="relative rounded-2xl overflow-hidden aspect-square border group shadow-sm hover:shadow-md transition-all"
+                  className="relative rounded-2xl overflow-hidden aspect-square border border-slate-200 group shadow-sm hover:shadow-md transition-all bg-slate-100"
                 >
-                  <img src={at.data} className="w-full h-full object-cover" />
+                  <img
+                    src={at.data}
+                    alt={at.name || `Foto ${idx + 1}`}
+                    onClick={() => setSelectedPhotoPreview(at)}
+                    className="w-full h-full object-cover cursor-pointer hover:scale-105 transition-transform duration-300"
+                  />
+
+                  {/* Botão de Download fixo no card (fácil acesso no celular) */}
+                  <button
+                    type="button"
+                    onClick={() => handleDownloadSinglePhoto(at, idx)}
+                    title="Baixar foto anexada"
+                    className="absolute top-2 left-2 z-10 p-2 bg-slate-900/80 hover:bg-[#1d4ed8] text-white rounded-xl transition-all shadow-md active-scale"
+                  >
+                    <Download size={13} />
+                  </button>
+
                   {!readOnly && (
                     <button
                       type="button"
                       onClick={() => handleDeleteAttachment(idx)}
                       title="Excluir comprovante"
-                      className="absolute top-2 right-2 z-10 p-2 bg-rose-600 text-white rounded-xl hover:bg-rose-700 transition-all shadow-lg"
+                      className="absolute top-2 right-2 z-10 p-2 bg-rose-600/90 text-white rounded-xl hover:bg-rose-700 transition-all shadow-md active-scale"
                     >
-                      <Trash2 size={14} />
+                      <Trash2 size={13} />
                     </button>
                   )}
-                  <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2">
+
+                  {/* Overlay em desktop/hover */}
+                  <div className="absolute inset-0 bg-slate-900/60 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center gap-2 p-2 pointer-events-none group-hover:pointer-events-auto">
+                    <button
+                      type="button"
+                      onClick={() => setSelectedPhotoPreview(at)}
+                      className="p-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 transition-all shadow-md"
+                      title="Visualizar em tamanho real"
+                    >
+                      <Eye size={14} />
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleDownloadSinglePhoto(at, idx)}
+                      className="px-2.5 py-1.5 bg-[#1d4ed8] text-white rounded-lg hover:bg-blue-800 transition-all shadow-md flex items-center gap-1 text-[9px] font-black uppercase"
+                      title="Baixar Foto"
+                    >
+                      <Download size={12} /> Baixar
+                    </button>
                     {(at.viewLink || at.data.startsWith('http')) && (
                       <a
                         href={at.viewLink || at.data}
                         target="_blank"
                         rel="noreferrer"
                         className="p-2 bg-white text-slate-800 rounded-lg hover:bg-slate-100 transition-all shadow-md"
+                        title="Abrir link original"
                       >
                         <ExternalLink size={14} />
                       </a>
-                    )}
-                    {!readOnly && (
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteAttachment(idx)}
-                        className="px-3 py-2 bg-rose-600 text-white rounded-lg hover:bg-rose-700 transition-all shadow-md flex items-center gap-1 text-[9px] font-black uppercase"
-                      >
-                        <Trash2 size={14} /> Excluir
-                      </button>
                     )}
                   </div>
                 </div>
@@ -1182,6 +1261,45 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           </button>
         )}
       </div>
+
+      {/* Modal de Pré-visualização da Foto em Alta Resolução */}
+      {selectedPhotoPreview && (
+        <div className="fixed inset-0 z-[100] bg-slate-950/80 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl max-w-3xl w-full max-h-[92vh] flex flex-col overflow-hidden shadow-2xl animate-in zoom-in-95">
+            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
+              <div className="flex items-center gap-2 truncate">
+                <FileText size={16} className="text-[#1d4ed8] shrink-0" />
+                <span className="text-xs font-black text-slate-800 uppercase truncate">
+                  {selectedPhotoPreview.name || 'Foto do Comprovante'}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={() => handleDownloadSinglePhoto(selectedPhotoPreview, 0)}
+                  className="flex items-center gap-1.5 px-3 py-1.5 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale"
+                >
+                  <Download size={13} /> Baixar Foto
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setSelectedPhotoPreview(null)}
+                  className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-200 rounded-xl transition-all"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-4 bg-slate-900/5 flex items-center justify-center min-h-[300px]">
+              <img
+                src={selectedPhotoPreview.data}
+                alt={selectedPhotoPreview.name || 'Comprovante'}
+                className="max-h-[75vh] max-w-full object-contain rounded-xl shadow-md"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };
