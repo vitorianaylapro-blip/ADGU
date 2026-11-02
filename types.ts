@@ -77,6 +77,7 @@ export interface FinancialReport {
   emailSentToAdmin?: boolean;
   emailSentAt?: string;
   noDiscount?: boolean;
+  competence?: string; // Mês de competência determinado pelo usuário, ex: "10/2026"
 }
 
 export interface ReceiptRecord {
@@ -102,6 +103,9 @@ export interface ReceiptRecord {
   tithes?: number;
   offerings?: number;
   specialOfferings?: number;
+  paymentMethod?: string;
+  issuerName?: string;
+  issuerRole?: string;
   createdAt: string;
 }
 

@@ -112,7 +112,8 @@ function mapReportFromDb(r: any): FinancialReport {
     rejectionReason: r.rejectionreason || undefined,
     emailSentToAdmin: !!r.emailsenttoadmin,
     emailSentAt: r.emailsentat ? new Date(r.emailsentat).toISOString() : undefined,
-    noDiscount: inferredNoDiscount
+    noDiscount: inferredNoDiscount,
+    competence: r.competence || (r.archivemonth ? r.archivemonth : (r.date ? (typeof r.date === 'string' ? `${r.date.split('T')[0].slice(5, 7)}/${r.date.split('T')[0].slice(0, 4)}` : '') : undefined))
   };
 }
 
@@ -724,7 +725,8 @@ export const saveReport = async (report: FinancialReport) => {
     rejectionReason: report.rejectionReason,
     emailSentToAdmin: report.emailSentToAdmin,
     emailSentAt: report.emailSentAt,
-    noDiscount: !!report.noDiscount
+    noDiscount: !!report.noDiscount,
+    competence: report.competence || (report.date ? `${report.date.slice(5, 7)}/${report.date.slice(0, 4)}` : undefined)
   };
 
   let savedRemotely = false;
@@ -747,7 +749,7 @@ export const saveReport = async (report: FinancialReport) => {
           energy, water, rent, internet, cleaning, maintenance, missions, social, otherexpenses,
           totalrevenue, totalfixedexpenses, sedeexpense, prebendaexpense, totalexpenses,
           saldogu, currentbalance, previousbalance, cashbalance, pixbalance, attachments,
-          archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount
+          archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount, competence
         ) VALUES (
           ${reportToSave.id}, ${reportToSave.date}, ${reportToSave.institutionName}, ${reportToSave.reporterName}, ${reportToSave.userId}, ${reportToSave.locked},
           ${reportToSave.offers}, ${reportToSave.specialOffers}, ${reportToSave.tithes}, ${reportToSave.financialRevenue}, ${reportToSave.interestRevenue}, ${reportToSave.rentRevenue}, ${JSON.stringify(reportToSave.otherRevenues)},
@@ -756,7 +758,7 @@ export const saveReport = async (report: FinancialReport) => {
           ${reportToSave.saldoGU}, ${reportToSave.currentBalance}, ${reportToSave.previousBalance}, ${reportToSave.cashBalance}, ${reportToSave.pixBalance}, ${JSON.stringify(reportToSave.attachments)},
           ${reportToSave.archived ?? false}, ${reportToSave.archiveMonth || null}, ${reportToSave.deletedAt ? new Date(reportToSave.deletedAt).toISOString() : null}, ${reportToSave.deletedBy || null},
           ${reportToSave.approvalStatus || 'PENDENTE'}, ${reportToSave.approvedBy || null}, ${reportToSave.approvedAt ? new Date(reportToSave.approvedAt).toISOString() : null}, ${reportToSave.rejectionReason || null},
-          ${reportToSave.emailSentToAdmin ?? false}, ${reportToSave.emailSentAt ? new Date(reportToSave.emailSentAt).toISOString() : null}, ${reportToSave.noDiscount ?? false}
+          ${reportToSave.emailSentToAdmin ?? false}, ${reportToSave.emailSentAt ? new Date(reportToSave.emailSentAt).toISOString() : null}, ${reportToSave.noDiscount ?? false}, ${reportToSave.competence || null}
         )
         ON CONFLICT (id) DO UPDATE SET
           date = EXCLUDED.date, institutionname = EXCLUDED.institutionname, reportername = EXCLUDED.reportername,
@@ -769,7 +771,7 @@ export const saveReport = async (report: FinancialReport) => {
           sedeexpense = EXCLUDED.sedeexpense, prebendaexpense = EXCLUDED.prebendaexpense, totalexpenses = EXCLUDED.totalexpenses,
           saldogu = EXCLUDED.saldogu, currentbalance = EXCLUDED.currentbalance, previousbalance = EXCLUDED.previousbalance,
           cashbalance = EXCLUDED.cashbalance, pixbalance = EXCLUDED.pixbalance, attachments = EXCLUDED.attachments,
-          approvalstatus = EXCLUDED.approvalstatus, nodiscount = EXCLUDED.nodiscount
+          approvalstatus = EXCLUDED.approvalstatus, nodiscount = EXCLUDED.nodiscount, competence = EXCLUDED.competence
       `;
     } catch (directErr) {
       console.warn("Direct Neon saveReport error:", directErr);
@@ -830,6 +832,27 @@ export const updateReportApprovalStatus = async (
     } else {
       reports[idx].locked = false;
     }
+    saveLocalReports(reports);
+  }
+  notifyUpdate('reports-updated');
+};
+
+export const updateReportCompetence = async (id: string, competence: string) => {
+  try {
+    await apiFetch(`/api/reports/${id}/competence`, {
+      method: 'PUT',
+      body: JSON.stringify({ competence })
+    });
+  } catch (err) {
+    try {
+      await sql`UPDATE reports SET competence = ${competence} WHERE id = ${id}`;
+    } catch (sqlErr) {}
+  }
+
+  const reports = getLocalReports();
+  const idx = reports.findIndex(r => r.id === id);
+  if (idx > -1) {
+    reports[idx].competence = competence;
     saveLocalReports(reports);
   }
   notifyUpdate('reports-updated');

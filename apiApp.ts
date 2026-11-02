@@ -155,6 +155,7 @@ export async function initDb() {
         );
 
         ALTER TABLE reports ADD COLUMN IF NOT EXISTS nodiscount BOOLEAN DEFAULT FALSE;
+        ALTER TABLE reports ADD COLUMN IF NOT EXISTS competence TEXT;
 
         CREATE TABLE IF NOT EXISTS transactions (
             id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -765,7 +766,8 @@ function mapReportFromDb(r: any) {
     rejectionReason: r.rejectionreason || undefined,
     emailSentToAdmin: !!r.emailsenttoadmin,
     emailSentAt: r.emailsentat ? new Date(r.emailsentat).toISOString() : undefined,
-    noDiscount: inferredNoDiscount
+    noDiscount: inferredNoDiscount,
+    competence: r.competence || (r.archivemonth ? r.archivemonth : (r.date ? (typeof r.date === 'string' ? `${r.date.split('T')[0].slice(5, 7)}/${r.date.split('T')[0].slice(0, 4)}` : '') : undefined))
   };
 }
 
@@ -806,14 +808,14 @@ apiRouter.post('/reports', async (req, res) => {
         energy, water, rent, internet, cleaning, maintenance, missions, social, otherexpenses,
         totalrevenue, totalfixedexpenses, sedeexpense, prebendaexpense, totalexpenses,
         saldogu, currentbalance, previousbalance, cashbalance, pixbalance, attachments,
-        archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount
+        archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount, competence
       ) VALUES (
         $1, $2, $3, $4, $5, $6,
         $7, $8, $9, $10, $11, $12, $13,
         $14, $15, $16, $17, $18, $19, $20, $21, $22,
         $23, $24, $25, $26, $27,
         $28, $29, $30, $31, $32, $33,
-        $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44
+        $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45
       )
       ON CONFLICT (id) DO UPDATE SET
         date = EXCLUDED.date,
@@ -858,7 +860,8 @@ apiRouter.post('/reports', async (req, res) => {
         rejectionreason = EXCLUDED.rejectionreason,
         emailsenttoadmin = EXCLUDED.emailsenttoadmin,
         emailsentat = EXCLUDED.emailsentat,
-        nodiscount = EXCLUDED.nodiscount`,
+        nodiscount = EXCLUDED.nodiscount,
+        competence = EXCLUDED.competence`,
       [
         id,
         r.date,
@@ -903,10 +906,22 @@ apiRouter.post('/reports', async (req, res) => {
         r.rejectionReason || null,
         !!r.emailSentToAdmin,
         r.emailSentAt ? new Date(r.emailSentAt) : null,
-        isNoDiscount
+        isNoDiscount,
+        r.competence || (r.date ? `${r.date.slice(5, 7)}/${r.date.slice(0, 4)}` : null)
       ]
     );
     res.json({ success: true, id });
+  } catch (err: any) {
+    res.status(500).json({ error: err.message });
+  }
+});
+
+apiRouter.put('/reports/:id/competence', async (req, res) => {
+  try {
+    const { competence } = req.body;
+    if (!competence) return res.status(400).json({ error: 'Competência é obrigatória' });
+    await pool.query('UPDATE reports SET competence = $1 WHERE id = $2', [competence, req.params.id]);
+    res.json({ success: true, competence });
   } catch (err: any) {
     res.status(500).json({ error: err.message });
   }

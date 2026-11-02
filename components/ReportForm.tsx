@@ -21,6 +21,7 @@ import {
   ExternalLink,
   Eye,
   X,
+  Sparkles,
 } from 'lucide-react';
 import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import { saveReport, getSettings, getTransactions, getUsers, getReports } from '../services/storageService';
@@ -58,6 +59,14 @@ const SPECIAL_EXPENSE_KEYS = [
   'OUTRAS DESPESAS MINISTERIAIS',
 ] as const;
 
+export const getCompetenceFromDate = (dateStr: string): string => {
+  const parts = (dateStr || '').split('-');
+  if (parts.length >= 2) {
+    return `${parts[1]}/${parts[0]}`;
+  }
+  return dateStr;
+};
+
 export const ReportForm: React.FC<ReportFormProps> = ({
   session,
   initialData,
@@ -82,6 +91,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
   const [activeTab, setActiveTab] = useState<FormTab>(readOnly ? 'RESUMO' : 'RECEITAS');
   const [date, setDate] = useState(initialData?.date || new Date().toISOString().split('T')[0]);
+  const [competence, setCompetence] = useState<string>(
+    initialData?.competence || (initialData?.date ? getCompetenceFromDate(initialData.date) : '10/2026')
+  );
 
   const [tithes, setTithes] = useState(initialData?.tithes || 0);
   const [offers, setOffers] = useState(initialData?.offers || 0);
@@ -309,22 +321,16 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const saldoGU = revenueNetAvailable - totalFixedExpenses;
   const currentBalance = previousBalance + saldoGU;
 
-  const getCompetenceFromDate = (dateStr: string): string => {
-    const parts = (dateStr || '').split('-');
-    if (parts.length >= 2) {
-      return `${parts[1]}/${parts[0]}`;
-    }
-    return dateStr;
-  };
-
   const getReportPDFData = (): OfficialReportPDFData => {
     const unitName = initialData?.institutionName || session.institution;
     const reporter = initialData?.reporterName || session.name;
     const refDate = date || initialData?.date || new Date().toISOString().split('T')[0];
+    const resolvedComp = competence || getCompetenceFromDate(refDate);
     return {
       institutionName: unitName,
-      dateLabel: getCompetenceFromDate(refDate),
+      dateLabel: resolvedComp,
       reportDate: refDate,
+      competence: resolvedComp,
       reporterName: reporter,
       tithes,
       offers,
@@ -489,6 +495,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     const report: FinancialReport = {
       id: initialData?.id || crypto.randomUUID(),
       date,
+      competence: competence || getCompetenceFromDate(date),
       institutionName: initialData?.institutionName || session.institution,
       reporterName: initialData?.reporterName || session.name,
       userId: initialData?.userId || session.id,
@@ -634,81 +641,171 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
         {activeTab === 'RECEITAS' && (
           <div className="space-y-10 animate-in slide-in-from-right-8 duration-500 relative z-10">
-            <div className="max-w-md bg-blue-50/50 p-4 rounded-3xl border border-blue-100/80">
-              <div className="flex items-center justify-between mb-2">
-                <label className="text-[10px] font-black text-[#1d4ed8] uppercase tracking-wider flex items-center gap-1.5">
-                  <Calendar size={14} /> Data do Relatório Semanal
-                </label>
-                {!readOnly && (
-                  <div className="flex items-center gap-1.5">
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const today = new Date().toISOString().split('T')[0];
-                        setDate(today);
-                      }}
-                      className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
-                    >
-                      Hoje
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => {
-                        const d = new Date();
-                        const day = d.getDay(); // 0 is Sunday
-                        d.setDate(d.getDate() - day);
-                        const sun = d.toISOString().split('T')[0];
-                        setDate(sun);
-                      }}
-                      className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
-                    >
-                      Domingo
-                    </button>
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+              {/* Card 1: Data do Relatório */}
+              <div className="bg-blue-50/50 p-4 rounded-3xl border border-blue-100/80 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-[10px] font-black text-[#1d4ed8] uppercase tracking-wider flex items-center gap-1.5">
+                      <Calendar size={14} /> Data do Relatório Semanal
+                    </label>
+                    {!readOnly && (
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const today = new Date().toISOString().split('T')[0];
+                            setDate(today);
+                          }}
+                          className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
+                        >
+                          Hoje
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const d = new Date();
+                            const day = d.getDay();
+                            d.setDate(d.getDate() - day);
+                            const sun = d.toISOString().split('T')[0];
+                            setDate(sun);
+                          }}
+                          className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
+                        >
+                          Domingo
+                        </button>
+                      </div>
+                    )}
                   </div>
-                )}
+                  <div className="flex items-center gap-2">
+                    <input
+                      type="date"
+                      disabled={readOnly}
+                      value={date}
+                      onChange={(e) => {
+                        if (e.target.value) setDate(e.target.value);
+                      }}
+                      className="px-3 py-3 bg-white rounded-2xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:border-[#1d4ed8] cursor-pointer"
+                    />
+                    <div className="relative flex-1">
+                      <input
+                        type="text"
+                        disabled={readOnly}
+                        value={dateInput}
+                        onChange={(e) => handleDateInputChange(e.target.value)}
+                        placeholder="DD/MM/AAAA"
+                        className="w-full px-4 py-3 bg-white rounded-2xl border border-slate-200 font-black text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none tracking-wide text-center"
+                      />
+                    </div>
+                  </div>
+                </div>
+                <p className="text-[8.5px] text-slate-500 font-semibold mt-2">
+                  Informe o dia do culto ou domingo deste fechamento semanal.
+                </p>
               </div>
-              <div className="flex items-center gap-2">
-                <input
-                  type="date"
-                  disabled={readOnly}
-                  value={date}
-                  onChange={(e) => {
-                    if (e.target.value) setDate(e.target.value);
-                  }}
-                  className="px-3 py-3 bg-white rounded-2xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:border-[#1d4ed8] cursor-pointer"
-                />
-                <div className="relative flex-1">
+
+              {/* Card 2: Mês de Competência (Manual - Escolha do Usuário) */}
+              <div className="bg-indigo-50/70 p-4 rounded-3xl border border-indigo-200/80 flex flex-col justify-between">
+                <div>
+                  <div className="flex items-center justify-between mb-2">
+                    <label className="text-[10px] font-black text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
+                      <Sparkles size={14} className="text-indigo-600" /> Mês de Competência (Manual)
+                    </label>
+                    <span className="text-[9px] font-black text-indigo-800 bg-white px-2 py-0.5 rounded-lg border border-indigo-200 uppercase">
+                      {competence}
+                    </span>
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <select
+                      disabled={readOnly}
+                      value={competence.split('/')[0] || '10'}
+                      onChange={(e) => {
+                        const m = e.target.value;
+                        const y = competence.split('/')[1] || String(new Date().getFullYear());
+                        setCompetence(`${m}/${y}`);
+                      }}
+                      className="bg-white border border-indigo-200 rounded-2xl p-2.5 text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
+                    >
+                      <option value="01">01 - Janeiro</option>
+                      <option value="02">02 - Fevereiro</option>
+                      <option value="03">03 - Março</option>
+                      <option value="04">04 - Abril</option>
+                      <option value="05">05 - Maio</option>
+                      <option value="06">06 - Junho</option>
+                      <option value="07">07 - Julho</option>
+                      <option value="08">08 - Agosto</option>
+                      <option value="09">09 - Setembro</option>
+                      <option value="10">10 - Outubro</option>
+                      <option value="11">11 - Novembro</option>
+                      <option value="12">12 - Dezembro</option>
+                    </select>
+                    <select
+                      disabled={readOnly}
+                      value={competence.split('/')[1] || String(new Date().getFullYear())}
+                      onChange={(e) => {
+                        const y = e.target.value;
+                        const m = competence.split('/')[0] || '10';
+                        setCompetence(`${m}/${y}`);
+                      }}
+                      className="bg-white border border-indigo-200 rounded-2xl p-2.5 text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
+                    >
+                      <option value="2025">2025</option>
+                      <option value="2026">2026</option>
+                      <option value="2027">2027</option>
+                    </select>
+                  </div>
+                  {!readOnly && (
+                    <div className="flex items-center gap-1.5 mt-2 flex-wrap">
+                      <button
+                        type="button"
+                        onClick={() => setCompetence('10/2026')}
+                        className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-lg border transition-all ${
+                          competence === '10/2026'
+                            ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                            : 'bg-white text-slate-700 border-indigo-200 hover:border-indigo-400'
+                        }`}
+                      >
+                        Outubro/2026 (Semana Passada)
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setCompetence('11/2026')}
+                        className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-lg border transition-all ${
+                          competence === '11/2026'
+                            ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
+                            : 'bg-white text-slate-700 border-indigo-200 hover:border-indigo-400'
+                        }`}
+                      >
+                        Novembro/2026
+                      </button>
+                    </div>
+                  )}
+                </div>
+                <p className="text-[8.5px] text-indigo-700 font-bold mt-2">
+                  Você determina a competência livremente, independente da data em que está preenchendo.
+                </p>
+              </div>
+
+              {/* Card 3: Saldo Anterior */}
+              <div className="bg-emerald-50/50 p-4 rounded-3xl border border-emerald-100/80 flex flex-col justify-between">
+                <div>
+                  <label className="text-[10px] font-black text-emerald-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
+                    <Wallet size={14} /> Saldo Anterior (Caixa Inicial)
+                  </label>
                   <input
-                    type="text"
+                    type="number"
+                    step="0.01"
                     disabled={readOnly}
-                    value={dateInput}
-                    onChange={(e) => handleDateInputChange(e.target.value)}
-                    placeholder="DD/MM/AAAA"
-                    className="w-full px-4 py-3 bg-white rounded-2xl border border-slate-200 font-black text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none tracking-wide text-center"
+                    value={previousBalance || ''}
+                    onChange={(e) => setPreviousBalance(Number(e.target.value))}
+                    className="w-full p-3 bg-white rounded-2xl font-black text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all"
+                    placeholder="0,00"
                   />
                 </div>
+                <p className="text-[8.5px] text-emerald-700 font-semibold mt-2">
+                  Valor herdado do relatório anterior. Ajuste se necessário para bater o caixa.
+                </p>
               </div>
-              <p className="text-[9px] text-slate-500 font-semibold mt-2">
-                Os relatórios são semanais. Informe o dia do culto ou domingo deste fechamento.
-              </p>
-            </div>
-
-            <div className="max-w-md bg-emerald-50/50 p-4 rounded-3xl border border-emerald-100/80">
-              <label className="text-[10px] font-black text-emerald-800 uppercase tracking-wider flex items-center gap-1.5 mb-2">
-                <Wallet size={14} /> Saldo Anterior (Caixa Inicial do Período)
-              </label>
-              <input
-                type="number"
-                step="0.01"
-                disabled={readOnly}
-                value={previousBalance || ''}
-                onChange={(e) => setPreviousBalance(Number(e.target.value))}
-                className="w-full p-3.5 bg-white rounded-2xl font-black text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all"
-                placeholder="0,00"
-              />
-              <p className="text-[9px] text-emerald-700 font-semibold mt-1.5">
-                Valor herdado do saldo final do relatório anterior. Ajuste se necessário.
-              </p>
             </div>
 
             <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
@@ -1214,6 +1311,43 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 </button>
               </div>
             </div>
+
+            {/* Assistente de Zeramento de Congregação (Regra Ministerial ADGU) */}
+            {!(initialData?.institutionName || session.institution || '').toUpperCase().includes('SEDE') && currentBalance > 0 && !readOnly && (
+              <div className="bg-amber-50/80 border border-amber-200 rounded-2xl p-4 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3 shadow-xs">
+                <div className="flex items-start gap-3">
+                  <div className="w-8 h-8 rounded-xl bg-amber-100 text-amber-800 flex items-center justify-center shrink-0 mt-0.5">
+                    <Sparkles size={16} />
+                  </div>
+                  <div>
+                    <h5 className="text-[10px] font-black uppercase text-amber-900 tracking-wide">
+                      Regra Ministerial ADGU: Saldo Zerado da Congregação
+                    </h5>
+                    <p className="text-[9px] text-amber-800 font-semibold mt-0.5">
+                      Todas as congregações encerram com saldo zerado. Há uma sobra positiva de{' '}
+                      <span className="font-black font-mono">{formatBRL(currentBalance)}</span>.
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    const surplus = currentBalance;
+                    setOtherExpenses((prev) => [
+                      ...prev,
+                      {
+                        id: crypto.randomUUID(),
+                        description: 'ZERAMENTO DE SALDO (REPASSE SEDE)',
+                        value: surplus,
+                      },
+                    ]);
+                  }}
+                  className="px-4 py-2.5 bg-amber-600 hover:bg-amber-700 text-white rounded-xl text-[8.5px] font-black uppercase tracking-wider transition-all shadow-xs shrink-0 active-scale"
+                >
+                  Zerar Saldo (Lançar em Outras Despesas)
+                </button>
+              </div>
+            )}
 
             <PrintableReportView report={getReportPDFData()} settings={churchSettings} forceMode="NORMAL" />
           </div>

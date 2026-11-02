@@ -5,11 +5,12 @@ import { valorPorExtenso } from '../services/extensoService';
 import { removeSignatureBackground } from '../services/signatureService';
 import { getPastorForInstitution } from '../services/reportPdfService';
 import { jsPDF } from 'jspdf';
+import html2canvas from 'html2canvas';
 import { 
   Receipt, Plus, Search, Printer, Trash2, CheckCircle2, FileText, User, Building, 
   DollarSign, Calendar, AlertCircle, Coins, Sparkles, TrendingUp, HandCoins, Share2, 
   Copy, Check, Settings2, Scissors, ArrowDownToLine, Eye, RefreshCw, X, ShieldCheck,
-  MessageCircle, CheckSquare, Square, Maximize2, Minimize2, Layers, ChevronDown
+  MessageCircle, CheckSquare, Square, Maximize2, Minimize2, Layers, ChevronDown, Camera, Download
 } from 'lucide-react';
 
 interface ReceiptGeneratorProps {
@@ -38,6 +39,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   const [personName, setPersonName] = useState<string>('');
   const [docNumber, setDocNumber] = useState<string>('');
   const [description, setDescription] = useState<string>('');
+  const [paymentMethod, setPaymentMethod] = useState<string>('PIX / Transferência');
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [city, setCity] = useState<string>('Maracanaú - CE');
   const [treasurerName, setTreasurerName] = useState<string>(session.name || '');
@@ -65,11 +67,14 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
   // New features: Dedicated Eye modal ("Olhinho"), preview size, and multi-receipt print
   const [viewingReceiptModal, setViewingReceiptModal] = useState<ReceiptRecord | null>(null);
-  const [modalMode, setModalMode] = useState<'SINGLE' | '2VIAS' | 'MULTI'>('SINGLE');
-  const [previewSize, setPreviewSize] = useState<'NORMAL' | 'LARGE'>('LARGE');
-  const [printMode, setPrintMode] = useState<'SINGLE' | '2VIAS' | 'MULTI'>('2VIAS');
+  const [modalMode, setModalMode] = useState<'SINGLE' | '2VIAS' | 'MULTI' | 'SMALL'>('SMALL');
+  const [previewSize, setPreviewSize] = useState<'NORMAL' | 'LARGE' | 'SMALL'>('SMALL');
+  const [printMode, setPrintMode] = useState<'SINGLE' | '2VIAS' | 'MULTI' | 'SMALL'>('2VIAS');
+  const [multiPrintLayout, setMultiPrintLayout] = useState<'2' | '3' | '4'>('3');
   const [multiPrintList, setMultiPrintList] = useState<ReceiptRecord[]>([]);
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
+  const [isExportingImage, setIsExportingImage] = useState<boolean>(false);
+  const [receiptToExportImage, setReceiptToExportImage] = useState<ReceiptRecord | null>(null);
 
   const showError = (msg: string) => {
     setErrorMsg(msg);
@@ -351,6 +356,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         tithes: tithesVal,
         offerings: offeringsVal,
         specialOfferings: specialVal,
+        paymentMethod: paymentMethod.trim() || 'PIX / Transferência',
+        issuerName: session.name,
+        issuerRole: session.role === 'ADMIN' ? 'Administrador Geral' : 'Tesoureiro Local',
         createdAt: new Date().toISOString()
       };
 
@@ -430,6 +438,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       tithes: parseVal(tithes),
       offerings: parseVal(offerings),
       specialOfferings: parseVal(specialOfferings),
+      paymentMethod: paymentMethod.trim() || 'PIX / Transferência',
+      issuerName: session.name,
+      issuerRole: session.role === 'ADMIN' ? 'Administrador Geral' : 'Tesoureiro Local',
       createdAt: new Date().toISOString()
     };
   };
@@ -823,10 +834,10 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     layout: 'DUAL' | 'SINGLE_PASTOR' | 'SINGLE_TREASURER' = signatureLayout
   ) => {
     const pageWidth = doc.internal.pageSize.getWidth(); // 210 mm
-    const startX = 14;
-    const startY = 16;
-    const cardWidth = pageWidth - 28; // 182 mm
-    const cardHeight = 254; // Ocupa a folha A4 com proporção harmoniosa
+    const startX = 12;
+    const startY = 12;
+    const cardWidth = pageWidth - 24; // 186 mm
+    const cardHeight = 273; // Folha A4 completa com margens de 12mm
 
     const tealDark = [23, 147, 145]; // #179391
     const tealLight = [230, 246, 245]; // #e6f6f5
@@ -836,18 +847,18 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
     // Borda Externa do Recibo
     doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
-    doc.setLineWidth(0.4);
+    doc.setLineWidth(0.45);
     doc.setFillColor(255, 255, 255);
     doc.roundedRect(startX, startY, cardWidth, cardHeight, 3.5, 3.5, 'FD');
 
     // Faixa Superior
     doc.setFillColor(tealDark[0], tealDark[1], tealDark[2]);
-    doc.roundedRect(startX, startY, cardWidth, 4, 3.5, 3.5, 'F');
-    doc.rect(startX, startY + 2, cardWidth, 2, 'F');
+    doc.roundedRect(startX, startY, cardWidth, 4.5, 3.5, 3.5, 'F');
+    doc.rect(startX, startY + 2.5, cardWidth, 2, 'F');
 
-    // Logo
+    // Logo Oficial
     const logoX = startX + 6;
-    const logoY = startY + 9;
+    const logoY = startY + 8;
     const logoSize = 22;
     if (settings.logo) {
       try {
@@ -860,319 +871,419 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     doc.setFont("helvetica", "bold");
     doc.setFontSize(13);
     doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-    doc.text((settings.institutionName || "Assembléia de Deus Geração Unida").toUpperCase(), textX, startY + 15);
+    doc.text((settings.institutionName || "Assembléia de Deus Geração Unida").toUpperCase(), textX, startY + 14);
+
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(8.5);
+    doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+    doc.text(`CNPJ: ${settings.cnpj || '49.386.673/0001-10'}   |   MINISTÉRIO ECLESIÁSTICO ADGU`, textX, startY + 20);
 
     doc.setFont("helvetica", "normal");
-    doc.setFontSize(8.5);
+    doc.setFontSize(8);
     doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-    doc.text(`CNPJ: ${settings.cnpj || '49.386.673/0001-10'}   |   Ministério Eclesiástico ADGU`, textX, startY + 21);
-    doc.text(settings.address || "Rua 12 de Outubro, 779 - Parque Tijuca - Maracanaú - CE", textX, startY + 26);
-    doc.text(`Contato: ${settings.email || 'guparquetijuca@gmail.com'}`, textX, startY + 31);
+    doc.text(settings.address || "Rua 12 de Outubro, 779 - Parque Tijuca - Maracanaú - CE", textX, startY + 25);
+    doc.text(`Contato: ${settings.email || 'guparquetijuca@gmail.com'}`, textX, startY + 29.5);
 
-    // Badges Nº e Total à Direita
-    const badgeW = 56;
+    // Badges à Direita (Nº, Título Oficial e Valor)
+    const badgeW = 60;
     const badgeX = startX + cardWidth - badgeW - 6;
 
     // Badge Nº & Identificação
     doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
     doc.setDrawColor(tealDark[0], tealDark[1], tealDark[2]);
     doc.setLineWidth(0.3);
-    doc.roundedRect(badgeX, startY + 9, badgeW, 11, 2, 2, 'FD');
+    doc.roundedRect(badgeX, startY + 8, badgeW, 11, 2, 2, 'FD');
 
     doc.setFont("helvetica", "bold");
     doc.setFontSize(9);
     doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-    doc.text(receipt.number, badgeX + badgeW / 2, startY + 14.5, { align: 'center' });
+    doc.text(receipt.number, badgeX + badgeW / 2, startY + 13.5, { align: 'center' });
 
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(7);
+    doc.setFontSize(6.8);
     doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-    doc.text("RECIBO OFICIAL (VIA ÚNICA)", badgeX + badgeW / 2, startY + 18.5, { align: 'center' });
+    const docTitle = receipt.type === 'DESPESA' 
+      ? 'RECIBO OFICIAL DE DESPESA'
+      : receipt.type === 'MEMBRO'
+      ? 'RECIBO DE CONTRIBUIÇÃO'
+      : 'RECIBO OFICIAL DE RECEITA';
+    doc.text(docTitle, badgeX + badgeW / 2, startY + 17.2, { align: 'center' });
 
-    // Badge TOTAL
+    // Badge VALOR TOTAL
     doc.setFillColor(tealDark[0], tealDark[1], tealDark[2]);
-    doc.roundedRect(badgeX, startY + 22, badgeW, 11, 2, 2, 'F');
+    doc.roundedRect(badgeX, startY + 21, badgeW, 11, 2, 2, 'F');
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(11);
+    doc.setFontSize(10.5);
     doc.setTextColor(255, 255, 255);
-    doc.text(`TOTAL: ${formatBRL(receipt.amount)}`, badgeX + badgeW / 2, startY + 29.5, { align: 'center' });
+    doc.text(`VALOR: ${formatBRL(receipt.amount)}`, badgeX + badgeW / 2, startY + 28.5, { align: 'center' });
 
     // Divisor
     doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
-    doc.setLineWidth(0.3);
-    doc.line(startX + 6, startY + 36, startX + cardWidth - 6, startY + 36);
+    doc.setLineWidth(0.35);
+    doc.line(startX + 6, startY + 35, startX + cardWidth - 6, startY + 35);
 
     // Corpo
-    let curY = startY + 43;
-    const bodyW = cardWidth - 12;
+    let curY = startY + 41;
+    const bodyW = cardWidth - 12; // 174 mm
     const bodyX = startX + 6;
     const dateFormatted = new Date(receipt.date + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
     const extenso = valorPorExtenso(receipt.amount);
 
     if (receipt.type === 'RECEITA') {
-      const halfW = (bodyW - 4) / 2;
+      // 1. Recebemos de
       doc.setFillColor(255, 255, 255);
-      doc.rect(bodyX, curY, halfW, 10, 'FD');
+      doc.rect(bodyX, curY, bodyW, 9.5, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+      doc.text("RECEBEMOS DE:", bodyX + 3.5, curY + 6);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(`CONGREGAÇÃO: ${receipt.institutionName.toUpperCase()}`, bodyX + 4, curY + 6.5);
+      const personLabel = `${receipt.personName.toUpperCase()}${receipt.docNumber ? ` (CPF/CNPJ: ${receipt.docNumber})` : ''}`;
+      doc.text(doc.splitTextToSize(personLabel, bodyW - 42), bodyX + 38, curY + 6);
 
+      curY += 12;
+
+      // 2. A quantia de
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(bodyX + halfW + 4, curY, halfW, 10, 'F');
+      doc.rect(bodyX, curY, bodyW, 10, 'F');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+      doc.text("A QUANTIA DE:", bodyX + 3.5, curY + 6.5);
       doc.setFont("helvetica", "bold");
       doc.setFontSize(9);
-      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text(`DATA DO CULTO: ${receipt.city || 'Maracanaú - CE'}, ${dateFormatted}`, bodyX + halfW + 6, curY + 6.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      const extensoText = `${formatBRL(receipt.amount)} (${extenso})`;
+      doc.text(doc.splitTextToSize(extensoText, bodyW - 42), bodyX + 38, curY + 6.5);
 
-      curY += 15;
+      curY += 13;
 
+      // 3. Quadro de Entradas (Dízimo, Oferta, Especial)
       const colW = (bodyW - 6) / 3;
-      const colH = 22;
+      const colH = 17;
 
       // Col 1 Dízimos
       doc.setFillColor(255, 255, 255);
       doc.rect(bodyX, curY, colW, colH, 'FD');
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(bodyX, curY, colW, 6.5, 'F');
+      doc.rect(bodyX, curY, colW, 5.5, 'F');
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
+      doc.setFontSize(7.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("DÍZIMOS", bodyX + colW / 2, curY + 4.5, { align: 'center' });
-      doc.setFontSize(13);
+      doc.text("1. DÍZIMOS", bodyX + colW / 2, curY + 4, { align: 'center' });
+      doc.setFontSize(11);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(formatBRL(receipt.tithes || 0), bodyX + colW / 2, curY + 16, { align: 'center' });
+      doc.text(formatBRL(receipt.tithes || 0), bodyX + colW / 2, curY + 13, { align: 'center' });
 
       // Col 2 Ofertas
       const col2X = bodyX + colW + 3;
       doc.setFillColor(255, 255, 255);
       doc.rect(col2X, curY, colW, colH, 'FD');
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(col2X, curY, colW, 6.5, 'F');
+      doc.rect(col2X, curY, colW, 5.5, 'F');
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
+      doc.setFontSize(7.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("OFERTAS", col2X + colW / 2, curY + 4.5, { align: 'center' });
-      doc.setFontSize(13);
+      doc.text("2. OFERTAS", col2X + colW / 2, curY + 4, { align: 'center' });
+      doc.setFontSize(11);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(formatBRL(receipt.offerings || 0), col2X + colW / 2, curY + 16, { align: 'center' });
+      doc.text(formatBRL(receipt.offerings || 0), col2X + colW / 2, curY + 13, { align: 'center' });
 
       // Col 3 Especial
       const col3X = bodyX + (colW * 2) + 6;
       doc.setFillColor(255, 255, 255);
       doc.rect(col3X, curY, colW, colH, 'FD');
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(col3X, curY, colW, 6.5, 'F');
+      doc.rect(col3X, curY, colW, 5.5, 'F');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+      doc.text("3. OFERTA ESPECIAL", col3X + colW / 2, curY + 4, { align: 'center' });
+      doc.setFontSize(11);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      doc.text(formatBRL(receipt.specialOfferings || 0), col3X + colW / 2, curY + 13, { align: 'center' });
+
+      curY += colH + 3.5;
+
+      // 4. Referente a
+      doc.setFillColor(255, 255, 255);
+      doc.rect(bodyX, curY, bodyW, 10, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8);
+      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+      doc.text("REFERENTE A:", bodyX + 3.5, curY + 6.5);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      doc.text(doc.splitTextToSize(receipt.description, bodyW - 38), bodyX + 35, curY + 6.5);
+
+      curY += 12.5;
+
+      // 5. Congregação, Forma de Pagamento e Data
+      const col3W = (bodyW - 4) / 3;
+      doc.setFillColor(255, 255, 255);
+      doc.rect(bodyX, curY, col3W, 9, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      doc.text(`Congregação: ${receipt.institutionName.toUpperCase()}`, bodyX + 3, curY + 5.8);
+
+      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
+      doc.rect(bodyX + col3W + 2, curY, col3W, 9, 'F');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+      doc.text(`Forma: ${receipt.paymentMethod || 'Espécie / PIX'}`, bodyX + col3W + 5, curY + 5.8);
+
+      doc.setFillColor(255, 255, 255);
+      doc.rect(bodyX + (col3W * 2) + 4, curY, col3W, 9, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      doc.text(`${receipt.city || 'Maracanaú - CE'}, ${dateFormatted}`, bodyX + (col3W * 2) + 6, curY + 5.8);
+
+      curY += 12;
+
+      // 6. Declaração Legal e Eclesiástica
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
+      doc.roundedRect(bodyX, curY, bodyW, 14, 1.5, 1.5, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7);
+      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+      doc.text("DECLARAÇÃO DE ARRECADAÇÃO E DESTINAÇÃO ECLESIÁSTICA (VALIDADE ESTATUTÁRIA):", bodyX + 3, curY + 4.5);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.8);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      const legalTextRec = "Atestamos para os devidos fins de direito e comprovação eclesiástica que a quantia acima especificada foi recebida com fidelidade e devidamente escriturada na Tesouraria desta Instituição Religiosa, sendo destinada integralmente aos seus fins estatutários e ministeriais do Reino de Deus.";
+      doc.text(doc.splitTextToSize(legalTextRec, bodyW - 6), bodyX + 3, curY + 8.5);
+
+      curY += 18;
+    } else {
+      // DESPESA ou MEMBRO
+      const isDespesa = receipt.type === 'DESPESA';
+      const labelMain = isDespesa ? "PAGAMOS A:" : "RECEBEMOS DE:";
+
+      // 1. Favorecido
+      doc.setFillColor(255, 255, 255);
+      doc.rect(bodyX, curY, bodyW, 10, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
+      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+      doc.text(labelMain, bodyX + 3.5, curY + 6.5);
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(9.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      const personLabel = `${receipt.personName.toUpperCase()}${receipt.docNumber ? ` (CPF/CNPJ: ${receipt.docNumber})` : ''}`;
+      doc.text(doc.splitTextToSize(personLabel, bodyW - 40), bodyX + 35, curY + 6.5);
+
+      curY += 13;
+
+      // 2. A quantia de
+      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
+      doc.rect(bodyX, curY, bodyW, 11, 'F');
       doc.setFont("helvetica", "bold");
       doc.setFontSize(8.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("OFERTA ESPECIAL", col3X + colW / 2, curY + 4.5, { align: 'center' });
-      doc.setFontSize(13);
-      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(formatBRL(receipt.specialOfferings || 0), col3X + colW / 2, curY + 16, { align: 'center' });
-
-      curY += colH + 4;
-
-      // Faixa Total e Extenso
-      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(bodyX, curY, bodyW, 14, 'F');
+      doc.text("A QUANTIA DE:", bodyX + 3.5, curY + 7);
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("VALOR TOTAL:", bodyX + 4, curY + 9);
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
+      doc.setFontSize(9.5);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      const extensoLines = doc.splitTextToSize(`${formatBRL(receipt.amount)} (${extenso})`, bodyW - 40);
-      doc.text(extensoLines, bodyX + 38, curY + 9);
+      const extensoText = `${formatBRL(receipt.amount)} (${extenso})`;
+      doc.text(doc.splitTextToSize(extensoText, bodyW - 40), bodyX + 35, curY + 7);
 
-      if (receipt.description) {
-        curY += 18;
-        doc.setFillColor(255, 255, 255);
-        doc.rect(bodyX, curY, bodyW, 10, 'FD');
-        doc.setFont("helvetica", "bold");
-        doc.setFontSize(8.5);
-        doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-        doc.text("OBSERVAÇÕES:", bodyX + 4, curY + 6.5);
-        doc.setFont("helvetica", "normal");
-        doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-        doc.text(receipt.description, bodyX + 38, curY + 6.5);
-      }
+      curY += 14;
 
-      curY += 24;
-    } else {
-      // DESPESA ou MEMBRO
-      const label1 = receipt.type === 'MEMBRO' ? "Recebemos do(a) irmão(ã)" : "Paguei(amos) a";
-      
-      // Favorecido
+      // 3. Referente a
       doc.setFillColor(255, 255, 255);
-      doc.rect(bodyX, curY, bodyW, 12, 'FD');
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(9);
+      doc.rect(bodyX, curY, bodyW, 14, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(8.5);
       doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-      doc.text(label1, bodyX + 4, curY + 7.5);
-      
+      doc.text("REFERENTE A:", bodyX + 3.5, curY + 6.5);
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(10.5);
-      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      const nameWithDoc = `${receipt.personName.toUpperCase()} ${receipt.docNumber ? `(CPF/CNPJ: ${receipt.docNumber})` : ''}`;
-      const nameLines = doc.splitTextToSize(nameWithDoc, bodyW - 46);
-      doc.text(nameLines, bodyX + 44, curY + 7.5);
-
-      curY += 16;
-
-      // Importância de
-      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(bodyX, curY, bodyW, 13, 'F');
-      doc.setFont("helvetica", "normal");
       doc.setFontSize(9);
-      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("a importância de", bodyX + 4, curY + 8);
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(10);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      const valorExtensoLines = doc.splitTextToSize(`${formatBRL(receipt.amount)} (${extenso})`, bodyW - 42);
-      doc.text(valorExtensoLines, bodyX + 38, curY + 8);
+      doc.text(doc.splitTextToSize(receipt.description, bodyW - 35), bodyX + 32, curY + 6.5);
 
       curY += 17;
 
-      // Referente a
+      // 4. Congregação, Forma de Pagamento e Data
+      const col3W = (bodyW - 4) / 3;
       doc.setFillColor(255, 255, 255);
-      doc.rect(bodyX, curY, bodyW, 14, 'FD');
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(9);
-      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-      doc.text("referente a", bodyX + 4, curY + 8.5);
-
+      doc.rect(bodyX, curY, col3W, 9.5, 'FD');
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(9.5);
+      doc.setFontSize(7.5);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      const descLines = doc.splitTextToSize(receipt.description, bodyW - 32);
-      doc.text(descLines, bodyX + 30, curY + 8.5);
-
-      curY += 18;
-
-      // Congregação e Data
-      const halfW = (bodyW - 4) / 2;
-      doc.setFillColor(255, 255, 255);
-      doc.rect(bodyX, curY, halfW, 10, 'FD');
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
-      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(`Congregação: ${receipt.institutionName.toUpperCase()}`, bodyX + 4, curY + 6.5);
+      doc.text(`Congregação: ${receipt.institutionName.toUpperCase()}`, bodyX + 3, curY + 6.2);
 
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.rect(bodyX + halfW + 4, curY, halfW, 10, 'F');
+      doc.rect(bodyX + col3W + 2, curY, col3W, 9.5, 'F');
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
+      doc.setFontSize(7.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text(`${receipt.city || 'Maracanaú - CE'}, ${dateFormatted}`, bodyX + halfW + 7, curY + 6.5);
+      doc.text(`Forma: ${receipt.paymentMethod || 'Espécie / PIX'}`, bodyX + col3W + 5, curY + 6.2);
 
-      curY += 15;
+      doc.setFillColor(255, 255, 255);
+      doc.rect(bodyX + (col3W * 2) + 4, curY, col3W, 9.5, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.5);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      doc.text(`${receipt.city || 'Maracanaú - CE'}, ${dateFormatted}`, bodyX + (col3W * 2) + 6, curY + 6.2);
+
+      curY += 13;
+
+      // 5. Cláusula de Quitação Plena e Irrevogável (Validade Jurídica)
+      doc.setFillColor(248, 250, 252);
+      doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
+      doc.roundedRect(bodyX, curY, bodyW, 16, 1.5, 1.5, 'FD');
+      doc.setFont("helvetica", "bold");
+      doc.setFontSize(7.2);
+      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+      doc.text("DECLARAÇÃO DE QUITAÇÃO PLENA E IRREVOGÁVEL (VALIDADE JURÍDICA):", bodyX + 3.5, curY + 5);
+      doc.setFont("helvetica", "normal");
+      doc.setFontSize(6.8);
+      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
+      const legalTextDesp = "Declaro(amos) para os devidos fins de direito ter recebido da Igreja supra nominada a importância líquida e certa acima descrita, referente ao pagamento integral do objeto e serviços discriminados, pela qual dou(damos) plena, geral e irrevogável quitação de pago e satisfeito, para nada mais reclamar a qualquer tempo ou título, em juízo ou fora dele.";
+      doc.text(doc.splitTextToSize(legalTextDesp, bodyW - 7), bodyX + 3.5, curY + 9);
+
+      curY += 20;
     }
 
-    // Assinaturas Amplas (com espaço generoso para carimbo GOV.BR ou caneta)
-    const sigBoxH = 64;
-    const sigY = Math.max(curY + 8, startY + cardHeight - sigBoxH - 12);
+    // Assinaturas Formais (3 Caixas alinhadas no rodapé)
+    const sigBoxW = (bodyW - 8) / 3; // ~55mm cada
+    const sigBoxH = 48;
+    const sigY = startY + cardHeight - sigBoxH - 22; // Posicionamento seguro no terço inferior
 
-    if (layout === 'SINGLE_PASTOR' || layout === 'SINGLE_TREASURER') {
-      const isTreasurer = layout === 'SINGLE_TREASURER';
-      const sigBoxW = 140;
-      const singleX = bodyX + (bodyW - sigBoxW) / 2;
-      const title = isTreasurer ? "TESOURARIA GERAL" : "DIRETORIA / DIRIGENTE RESPONSÁVEL";
-      const signerName = isTreasurer ? (receipt.treasurerName || 'Tesoureiro Geral') : (receipt.pastorName || 'Pr. Antônio Chaves Crus');
-      const signerRole = isTreasurer ? (receipt.treasurerRole || 'Tesoureiro Geral') : (receipt.pastorRole || 'Pastor Presidente / Dirigente');
-
+    const drawSigBlock = (
+      boxX: number,
+      title: string,
+      signerName: string,
+      signerSubtitle: string,
+      hasSignatureImg = false
+    ) => {
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
       doc.setLineWidth(0.35);
-      doc.roundedRect(singleX, sigY, sigBoxW, sigBoxH, 2.5, 2.5, 'FD');
+      doc.roundedRect(boxX, sigY, sigBoxW, sigBoxH, 2, 2, 'FD');
 
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.roundedRect(singleX, sigY, sigBoxW, 7, 2.5, 2.5, 'F');
+      doc.roundedRect(boxX, sigY, sigBoxW, 5.5, 2, 2, 'F');
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(8.5);
+      doc.setFontSize(6.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text(title, singleX + sigBoxW / 2, sigY + 5, { align: 'center' });
+      doc.text(title, boxX + sigBoxW / 2, sigY + 3.8, { align: 'center' });
 
+      // Se houver imagem de assinatura do tesoureiro
+      if (hasSignatureImg && receipt.treasurerSignature) {
+        try {
+          doc.addImage(receipt.treasurerSignature, 'PNG', boxX + (sigBoxW - 32) / 2, sigY + 9, 32, 14);
+        } catch (e) {}
+      }
+
+      // Linha de Assinatura
       doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.3);
-      doc.line(singleX + 16, sigY + 46, singleX + sigBoxW - 16, sigY + 46);
+      doc.setLineWidth(0.25);
+      doc.line(boxX + 6, sigY + 31, boxX + sigBoxW - 6, sigY + 31);
 
       doc.setFont("helvetica", "bold");
-      doc.setFontSize(9.5);
+      doc.setFontSize(7.5);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text(signerName.toUpperCase(), singleX + sigBoxW / 2, sigY + 52, { align: 'center' });
+      doc.text(doc.splitTextToSize(signerName.toUpperCase(), sigBoxW - 4), boxX + sigBoxW / 2, sigY + 36, { align: 'center' });
 
       doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.5);
+      doc.setFontSize(6.2);
       doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-      doc.text(signerRole, singleX + sigBoxW / 2, sigY + 57, { align: 'center' });
+      doc.text(signerSubtitle, boxX + sigBoxW / 2, sigY + 41.5, { align: 'center' });
+    };
+
+    if (receipt.type === 'DESPESA') {
+      // 1. Favorecido
+      drawSigBlock(
+        bodyX,
+        "FAVORECIDO / RECEBEDOR",
+        receipt.personName || "Nome do Favorecido",
+        receipt.docNumber ? `CPF/CNPJ: ${receipt.docNumber}` : "Recebedor do Pagamento",
+        false
+      );
+
+      // 2. Tesoureiro
+      drawSigBlock(
+        bodyX + sigBoxW + 4,
+        "TESOURARIA / PAGADOR",
+        receipt.treasurerName || "Tesoureiro Geral",
+        receipt.treasurerRole || "Tesouraria Responsável",
+        true
+      );
+
+      // 3. Pastor Dirigente
+      drawSigBlock(
+        bodyX + (sigBoxW * 2) + 8,
+        "DIRETORIA / PASTOR",
+        receipt.pastorName || "Pr. Antônio Chaves Crus",
+        receipt.pastorRole || "Pastor Dirigente / Presidente",
+        false
+      );
     } else {
-      const sigBoxW = (bodyW - 6) / 2;
+      // RECEITA / MEMBRO
+      // 1. Tesoureiro
+      drawSigBlock(
+        bodyX,
+        "TESOURARIA / RECEBEDOR",
+        receipt.treasurerName || "Tesoureiro Geral",
+        receipt.treasurerRole || "Tesouraria Responsável",
+        true
+      );
 
-      // Sig 1: Tesouraria
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
-      doc.setLineWidth(0.35);
-      doc.roundedRect(bodyX, sigY, sigBoxW, sigBoxH, 2.5, 2.5, 'FD');
+      // 2. Pastor Dirigente
+      drawSigBlock(
+        bodyX + sigBoxW + 4,
+        "DIRETORIA / PASTOR",
+        receipt.pastorName || "Pr. Antônio Chaves Crus",
+        receipt.pastorRole || "Pastor Dirigente / Presidente",
+        false
+      );
 
-      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.roundedRect(bodyX, sigY, sigBoxW, 7, 2.5, 2.5, 'F');
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("TESOURARIA GERAL", bodyX + sigBoxW / 2, sigY + 5, { align: 'center' });
-
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.3);
-      doc.line(bodyX + 10, sigY + 46, bodyX + sigBoxW - 10, sigY + 46);
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text((receipt.treasurerName || 'Tesoureiro Geral').toUpperCase(), bodyX + sigBoxW / 2, sigY + 52, { align: 'center' });
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.5);
-      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-      doc.text(receipt.treasurerRole || 'Tesoureiro Geral', bodyX + sigBoxW / 2, sigY + 57, { align: 'center' });
-
-      // Sig 2: Diretoria / Pastor
-      const sig2X = bodyX + sigBoxW + 6;
-      doc.setFillColor(255, 255, 255);
-      doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
-      doc.setLineWidth(0.35);
-      doc.roundedRect(sig2X, sigY, sigBoxW, sigBoxH, 2.5, 2.5, 'FD');
-
-      doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
-      doc.roundedRect(sig2X, sigY, sigBoxW, 7, 2.5, 2.5, 'F');
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(8);
-      doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-      doc.text("DIRETORIA / DIRIGENTE RESPONSÁVEL", sig2X + sigBoxW / 2, sigY + 5, { align: 'center' });
-
-      doc.setDrawColor(148, 163, 184);
-      doc.setLineWidth(0.3);
-      doc.line(sig2X + 10, sigY + 46, sig2X + sigBoxW - 10, sigY + 46);
-
-      doc.setFont("helvetica", "bold");
-      doc.setFontSize(9);
-      doc.setTextColor(textDark[0], textDark[1], textDark[2]);
-      doc.text((receipt.pastorName || 'Pr. Antônio Chaves Crus').toUpperCase(), sig2X + sigBoxW / 2, sigY + 52, { align: 'center' });
-
-      doc.setFont("helvetica", "normal");
-      doc.setFontSize(7.5);
-      doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
-      doc.text(receipt.pastorRole || 'Pastor Presidente / Dirigente', sig2X + sigBoxW / 2, sigY + 57, { align: 'center' });
+      // 3. Contribuinte / Entregador
+      drawSigBlock(
+        bodyX + (sigBoxW * 2) + 8,
+        "CONTRIBUINTE / ENTREGADOR",
+        receipt.personName || "Entregador dos Valores",
+        "Visto de Entrega / Conferência",
+        false
+      );
     }
 
-    // Slogan Oficial
+    // Caixa de Auditoria e Emissão ("Quem emitiu esse recibo")
+    const auditY = startY + cardHeight - 17.5;
+    const auditH = 10;
+    doc.setFillColor(248, 250, 252);
+    doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
+    doc.setLineWidth(0.2);
+    doc.roundedRect(bodyX, auditY, bodyW, auditH, 1.5, 1.5, 'FD');
+
+    const emitterName = (receipt.issuerName || receipt.treasurerName || 'Tesoureiro Local').toUpperCase();
+    const emitterRole = receipt.issuerRole || 'Tesouraria Local / Geral';
+    const emissionDateStr = new Date(receipt.createdAt || receipt.date).toLocaleDateString('pt-BR');
+    const emissionTimeStr = new Date(receipt.createdAt || receipt.date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' });
+
     doc.setFont("helvetica", "bold");
-    doc.setFontSize(8);
+    doc.setFontSize(6.8);
     doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
-    doc.text("ADGU - Gerando Vidas para o Reino!", startX + cardWidth / 2, startY + cardHeight - 3.5, { align: 'center' });
+    doc.text(`DOCUMENTO EMITIDO POR: ${emitterName} (${emitterRole})  |  EMISSÃO: ${emissionDateStr} às ${emissionTimeStr}`, bodyX + bodyW / 2, auditY + 4.2, { align: 'center' });
+
+    doc.setFont("helvetica", "normal");
+    doc.setFontSize(6);
+    doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
+    doc.text(`Sistema de Gestão Financeira Eclesiástica ADGU  •  Autenticação e Controle Interno Nº ${receipt.number}`, bodyX + bodyW / 2, auditY + 7.8, { align: 'center' });
+
+    // Slogan Oficial na Base
+    doc.setFont("helvetica", "bold");
+    doc.setFontSize(7.5);
+    doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
+    doc.text("ADGU - Gerando Vidas para o Reino!", startX + cardWidth / 2, startY + cardHeight - 3, { align: 'center' });
   };
 
   // ----------------------------------------------------
@@ -1690,9 +1801,58 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   };
 
   // ----------------------------------------------------
+  // BAIXAR RECIBO EM FOTO / IMAGEM (PNG EM ALTA RESOLUÇÃO)
+  // ----------------------------------------------------
+  const downloadReceiptAsImage = async (rec: ReceiptRecord, elementIdOverride?: string) => {
+    setIsExportingImage(true);
+    setReceiptToExportImage(rec);
+    try {
+      // Pequena pausa para garantir montagem do elemento no DOM
+      await new Promise((resolve) => setTimeout(resolve, 100));
+
+      const targetId = elementIdOverride || `receipt-card-${rec.id || 'preview'}`;
+      let element = document.getElementById(targetId);
+      if (!element) {
+        element = document.getElementById('receipt-hidden-photo-export');
+      }
+
+      if (!element) {
+        showError("Não foi possível localizar o recibo para gerar a foto.");
+        return;
+      }
+
+      const canvas = await html2canvas(element, {
+        scale: 2.5,
+        useCORS: true,
+        allowTaint: true,
+        backgroundColor: '#ffffff',
+        logging: false,
+      });
+
+      const dataUrl = canvas.toDataURL('image/png');
+      const safeNum = (rec.number || 'recibo').replace(/[\/\\]/g, '-');
+      const link = document.createElement('a');
+      link.href = dataUrl;
+      link.download = `Recibo_Foto_ADGU_${safeNum}.png`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+
+      setSuccessMsg("Foto do recibo baixada com sucesso!");
+      setTimeout(() => setSuccessMsg(null), 3500);
+    } catch (err) {
+      console.error("Erro ao gerar foto do recibo:", err);
+      showError("Erro ao exportar a foto do recibo.");
+    } finally {
+      setIsExportingImage(false);
+      setReceiptToExportImage(null);
+    }
+  };
+
+  // ----------------------------------------------------
   // IMPRESSÃO NATIVA DO NAVEGADOR
   // ----------------------------------------------------
-  const handlePrint = (mode: 'SINGLE' | '2VIAS' | 'MULTI', target?: ReceiptRecord, multi?: ReceiptRecord[]) => {
+  const handlePrint = (mode: 'SINGLE' | '2VIAS' | 'MULTI' | 'SMALL', target?: ReceiptRecord, multi?: ReceiptRecord[]) => {
     setPrintMode(mode);
     if (target) setSelectedReceiptForPreview(target);
     if (multi && multi.length > 0) setMultiPrintList(multi);
@@ -1718,36 +1878,56 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   const renderCard = (
     rec: ReceiptRecord,
     viaLabel: string,
-    size: 'LARGE' | 'NORMAL' | 'COMPACT' = 'LARGE'
+    size: 'LARGE' | 'NORMAL' | 'COMPACT' | 'SMALL' = 'LARGE'
   ) => {
     const formattedDate = new Date(rec.date + 'T12:00:00').toLocaleDateString('pt-BR', { day: '2-digit', month: 'long', year: 'numeric' });
     const isLarge = size === 'LARGE';
     const isCompact = size === 'COMPACT';
+    const isSmall = size === 'SMALL';
     const sigImg = rec.treasurerSignature || currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
 
     return (
-      <div className={`border-2 border-slate-300 rounded-2xl bg-white relative overflow-hidden ${isLarge ? 'p-6 sm:p-8 space-y-5 shadow-sm' : isCompact ? 'p-3 space-y-2' : 'p-4 sm:p-5 space-y-3.5'}`}>
+      <div 
+        id={rec.id ? `receipt-card-${rec.id}` : 'receipt-card-preview'}
+        className={`border-2 border-slate-300 rounded-2xl bg-white relative overflow-hidden ${
+          isLarge 
+            ? 'p-6 sm:p-8 space-y-5 shadow-sm' 
+            : isSmall
+            ? 'max-w-md w-full mx-auto p-4 space-y-3 shadow-md'
+            : isCompact 
+            ? 'p-3 space-y-2' 
+            : 'p-4 sm:p-5 space-y-3.5'
+        }`}
+      >
         {/* Top Teal Stripe */}
-        <div className={`bg-teal-700 ${isLarge ? 'h-2.5 -mx-8 -mt-8 mb-5' : isCompact ? 'h-1.5 -mx-4 -mt-4 mb-2' : 'h-2 -mx-6 -mt-6 mb-3'}`} />
+        <div className={`bg-teal-700 ${
+          isLarge 
+            ? 'h-2.5 -mx-8 -mt-8 mb-5' 
+            : isSmall
+            ? 'h-2 -mx-4 -mt-4 mb-2'
+            : isCompact 
+            ? 'h-1.5 -mx-4 -mt-4 mb-2' 
+            : 'h-2 -mx-6 -mt-6 mb-3'
+        }`} />
 
         {/* Header */}
         <div className="flex justify-between items-start border-b border-slate-200 pb-3 gap-3">
           <div className="flex items-center gap-3">
             {churchSettings?.logo ? (
-              <img src={churchSettings.logo} className={`object-contain rounded-lg shrink-0 ${isLarge ? 'w-14 h-14 sm:w-16 sm:h-16' : isCompact ? 'w-9 h-9' : 'w-12 h-12'}`} alt="Logo" />
+              <img src={churchSettings.logo} className={`object-contain rounded-lg shrink-0 ${isLarge ? 'w-14 h-14 sm:w-16 sm:h-16' : isSmall ? 'w-11 h-11' : isCompact ? 'w-9 h-9' : 'w-12 h-12'}`} alt="Logo" />
             ) : (
-              <div className={`bg-teal-700 text-white rounded-xl flex items-center justify-center font-black shrink-0 ${isLarge ? 'w-14 h-14 text-sm' : isCompact ? 'w-9 h-9 text-[10px]' : 'w-12 h-12 text-xs'}`}>
+              <div className={`bg-teal-700 text-white rounded-xl flex items-center justify-center font-black shrink-0 ${isLarge ? 'w-14 h-14 text-sm' : isSmall ? 'w-11 h-11 text-xs' : isCompact ? 'w-9 h-9 text-[10px]' : 'w-12 h-12 text-xs'}`}>
                 ADGU
               </div>
             )}
             <div>
-              <h3 className={`font-black text-slate-900 uppercase tracking-tight leading-tight ${isLarge ? 'text-base sm:text-lg' : isCompact ? 'text-xs' : 'text-sm'}`}>
+              <h3 className={`font-black text-slate-900 uppercase tracking-tight leading-tight ${isLarge ? 'text-base sm:text-lg' : isSmall ? 'text-xs sm:text-sm' : isCompact ? 'text-xs' : 'text-sm'}`}>
                 {churchSettings?.institutionName || 'Assembléia de Deus Geração Unida'}
               </h3>
-              <p className={`text-slate-600 font-bold ${isLarge ? 'text-xs' : 'text-[10px]'}`}>
+              <p className={`text-slate-600 font-bold ${isLarge ? 'text-xs' : isSmall ? 'text-[10px]' : 'text-[10px]'}`}>
                 CNPJ: {churchSettings?.cnpj || '49.386.673/0001-10'} | Ministério ADGU
               </p>
-              <p className={`text-slate-500 ${isLarge ? 'text-xs' : 'text-[9px]'}`}>
+              <p className={`text-slate-500 ${isLarge ? 'text-xs' : isSmall ? 'text-[9px]' : isCompact ? 'text-[8px]' : 'text-[9px]'}`}>
                 {churchSettings?.address || 'Rua 12 de Outubro, 779 - Parque Tijuca - Maracanaú - CE'}
               </p>
             </div>
@@ -1755,19 +1935,19 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
           <div className="text-right space-y-1.5 shrink-0">
             <div className={`bg-teal-50 border border-teal-200 rounded-lg text-right ${isLarge ? 'px-3.5 py-1.5' : 'px-2 py-1'}`}>
-              <span className={`font-black text-teal-900 uppercase block ${isLarge ? 'text-xs' : 'text-[9px]'}`}>{rec.number}</span>
+              <span className={`font-black text-teal-900 uppercase block ${isLarge ? 'text-xs' : isSmall ? 'text-[10px]' : 'text-[9px]'}`}>{rec.number}</span>
               <span className={`text-slate-500 font-bold block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>{viaLabel.toUpperCase()}</span>
             </div>
-            <div className={`bg-teal-700 text-white rounded-lg text-right ${isLarge ? 'px-4 py-2' : 'px-2.5 py-1'}`}>
+            <div className={`bg-teal-700 text-white rounded-lg text-right ${isLarge ? 'px-4 py-2' : isSmall ? 'px-3 py-1.5' : 'px-2.5 py-1'}`}>
               <span className={`font-bold uppercase block text-teal-200 ${isLarge ? 'text-[9px]' : 'text-[8px]'}`}>VALOR TOTAL</span>
-              <span className={`font-black block leading-none ${isLarge ? 'text-xl sm:text-2xl text-white' : 'text-sm text-white'}`}>{formatBRL(rec.amount)}</span>
+              <span className={`font-black block leading-none ${isLarge ? 'text-xl sm:text-2xl text-white' : isSmall ? 'text-base text-white' : 'text-sm text-white'}`}>{formatBRL(rec.amount)}</span>
             </div>
           </div>
         </div>
 
         {/* Body */}
         {rec.type === 'RECEITA' ? (
-          <div className={`space-y-3 ${isCompact ? 'space-y-1.5' : 'space-y-3'}`}>
+          <div className={`space-y-3 ${isCompact ? 'space-y-1.5' : isSmall ? 'space-y-2' : 'space-y-3'}`}>
             <div className="grid grid-cols-2 gap-2 text-xs">
               <div className={`p-2.5 border border-slate-200 rounded-xl bg-slate-50/60 ${isLarge ? 'text-xs' : 'text-[10px]'}`}>
                 <span className="text-[9px] font-black text-slate-400 block uppercase">Congregação</span>
@@ -1804,62 +1984,230 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
               </p>
             </div>
 
+            {/* Congregação, Forma e Local */}
+            <div className={`grid ${isLarge ? 'grid-cols-3 text-xs' : 'grid-cols-2 text-[10px]'} gap-2`}>
+              <div className="border border-slate-200 rounded-xl bg-slate-50/50 p-2.5">
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Congregação / Unidade</span>
+                <span className="font-bold text-slate-800">{rec.institutionName}</span>
+              </div>
+              <div className="bg-teal-50 rounded-xl border border-teal-100 p-2.5">
+                <span className="text-[8px] font-bold text-teal-700 uppercase block">Forma de Entrada</span>
+                <span className="font-bold text-teal-950">{rec.paymentMethod || 'Espécie / PIX'}</span>
+              </div>
+              <div className={`bg-slate-50 rounded-xl border border-slate-200 p-2.5 ${!isLarge ? 'col-span-2' : ''}`}>
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Local e Data do Culto</span>
+                <span className="font-bold text-slate-900">{rec.city || 'Maracanaú - CE'}, {formattedDate}</span>
+              </div>
+            </div>
+
             {rec.description && (
-              <div className={`p-2 border border-slate-100 rounded-lg text-slate-600 bg-slate-50/60 ${isLarge ? 'text-xs' : 'text-[9px]'}`}>
-                <strong>Obs:</strong> {rec.description}
+              <div className={`p-2.5 border border-slate-200 rounded-xl text-slate-700 bg-slate-50/60 ${isLarge ? 'text-xs' : 'text-[10px]'}`}>
+                <strong className="text-slate-900 uppercase text-[9px] block">Observações / Histórico:</strong> 
+                {rec.description}
+              </div>
+            )}
+
+            {/* Cláusula Legal Eclesiástica (Folha A4) */}
+            {isLarge && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-700 leading-relaxed">
+                <strong className="text-teal-900 uppercase font-black text-[9px] block mb-0.5">
+                  Declaração de Arrecadação e Destinação Eclesiástica (Validade Estatutária):
+                </strong>
+                Atestamos para os devidos fins de direito e comprovação eclesiástica que a quantia acima especificada foi recebida com fidelidade e devidamente escriturada na Tesouraria desta Instituição Religiosa, sendo destinada integralmente aos seus fins estatutários e ministeriais do Reino de Deus.
               </div>
             )}
           </div>
         ) : (
           <div className={`space-y-2.5 ${isCompact ? 'space-y-1' : 'space-y-2.5'}`}>
-            <div className={`border border-slate-200 rounded-xl bg-white ${isLarge ? 'p-3' : 'p-2'}`}>
+            <div className={`border border-slate-200 rounded-xl bg-white ${isLarge ? 'p-3.5' : 'p-2'}`}>
               <span className={`font-bold text-slate-400 block uppercase ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>
-                {rec.type === 'MEMBRO' ? 'Recebemos do(a) irmão(ã)' : 'Paguei(amos) a'}
+                {rec.type === 'MEMBRO' ? 'Recebemos do(a) irmão(ã)' : 'Pagamos a (Favorecido / Beneficiário)'}
               </span>
-              <span className={`font-black text-slate-900 block ${isLarge ? 'text-sm sm:text-base' : 'text-xs'}`}>
+              <span className={`font-black text-slate-900 block ${isLarge ? 'text-base sm:text-lg' : 'text-xs'}`}>
                 {rec.personName} {rec.docNumber && `(CPF/CNPJ: ${rec.docNumber})`}
               </span>
             </div>
 
-            <div className={`bg-teal-50/80 border border-teal-100 rounded-xl ${isLarge ? 'p-3' : 'p-2'}`}>
+            <div className={`bg-teal-50/80 border border-teal-100 rounded-xl ${isLarge ? 'p-3.5' : 'p-2'}`}>
               <span className={`font-bold text-teal-700 block uppercase ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>a importância de</span>
-              <span className={`font-black text-teal-950 block ${isLarge ? 'text-sm sm:text-base' : 'text-xs'}`}>
+              <span className={`font-black text-teal-950 block ${isLarge ? 'text-base sm:text-lg' : 'text-xs'}`}>
                 {formatBRL(rec.amount)} ({valorPorExtenso(rec.amount)})
               </span>
             </div>
 
-            <div className={`border border-slate-200 rounded-xl bg-white ${isLarge ? 'p-3' : 'p-2'}`}>
+            <div className={`border border-slate-200 rounded-xl bg-white ${isLarge ? 'p-3.5' : 'p-2'}`}>
               <span className={`font-bold text-slate-400 block uppercase ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>referente a</span>
-              <span className={`font-bold text-slate-800 block ${isLarge ? 'text-xs sm:text-sm' : 'text-[11px]'}`}>{rec.description}</span>
+              <span className={`font-bold text-slate-800 block ${isLarge ? 'text-sm' : 'text-[11px]'}`}>{rec.description}</span>
             </div>
 
-            <div className="grid grid-cols-2 gap-2">
-              <div className={`border border-slate-200 rounded-xl bg-slate-50/50 ${isLarge ? 'p-2.5 text-xs' : 'p-1.5 text-[10px]'}`}>
-                <span className="text-[8px] font-bold text-slate-400 uppercase block">Congregação</span>
+            <div className={`grid ${isLarge ? 'grid-cols-3 text-xs' : 'grid-cols-2 text-[10px]'} gap-2`}>
+              <div className="border border-slate-200 rounded-xl bg-slate-50/50 p-2.5">
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Congregação Pagadora</span>
                 <span className="font-bold text-slate-800">{rec.institutionName}</span>
               </div>
-              <div className={`bg-teal-50 rounded-xl border border-teal-100 ${isLarge ? 'p-2.5 text-xs' : 'p-1.5 text-[10px]'}`}>
-                <span className="text-[8px] font-bold text-teal-700 uppercase block">Local e Data</span>
-                <span className="font-bold text-teal-950">{rec.city || 'Maracanaú - CE'}, {formattedDate}</span>
+              <div className="bg-teal-50 rounded-xl border border-teal-100 p-2.5">
+                <span className="text-[8px] font-bold text-teal-700 uppercase block">Forma de Pagamento</span>
+                <span className="font-bold text-teal-950">{rec.paymentMethod || 'PIX / Transferência'}</span>
+              </div>
+              <div className={`bg-slate-50 rounded-xl border border-slate-200 p-2.5 ${!isLarge ? 'col-span-2' : ''}`}>
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Local e Data</span>
+                <span className="font-bold text-slate-900">{rec.city || 'Maracanaú - CE'}, {formattedDate}</span>
               </div>
             </div>
+
+            {/* Cláusula de Quitação Plena e Irrevogável (Validade Jurídica na A4) */}
+            {isLarge && (
+              <div className="p-3 bg-slate-50 border border-slate-200 rounded-xl text-[10px] text-slate-700 leading-relaxed">
+                <strong className="text-teal-900 uppercase font-black text-[9px] block mb-0.5">
+                  Declaração de Quitação Plena e Irrevogável (Validade Jurídica):
+                </strong>
+                Declaro(amos) para os devidos fins de direito ter recebido da Igreja supra nominada a importância líquida e certa acima descrita, referente ao pagamento integral do objeto e serviços discriminados, pela qual dou(damos) plena, geral e irrevogável quitação de pago e satisfeito, para nada mais reclamar a qualquer tempo ou título, em juízo ou fora dele.
+              </div>
+            )}
           </div>
         )}
 
-        {/* Signatures */}
-        {signatureLayout === 'SINGLE_PASTOR' || signatureLayout === 'SINGLE_TREASURER' ? (
+        {/* Assinaturas */}
+        {isLarge ? (
+          /* Bloco Completo com 3 Assinaturas Formais na Folha A4 */
+          <div className="pt-2">
+            <div className="grid grid-cols-3 gap-3 text-center">
+              {rec.type === 'DESPESA' ? (
+                <>
+                  {/* 1. Favorecido */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">FAVORECIDO / RECEBEDOR</span>
+                    <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
+                      (Assinatura de quem recebeu)
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.personName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        {rec.docNumber ? `CPF/CNPJ: ${rec.docNumber}` : 'Recebedor do Pagamento'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 2. Tesoureiro */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">TESOURARIA / PAGADOR</span>
+                    <div className="h-14 flex items-center justify-center">
+                      {sigImg ? (
+                        <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" />
+                      ) : null}
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.treasurerName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        {rec.treasurerRole || 'Tesoureiro Geral'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. Pastor Dirigente */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">DIRETORIA / PASTOR</span>
+                    <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
+                      (Visto Pastoral)
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.pastorName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        {rec.pastorRole || 'Pastor Dirigente / Presidente'}
+                      </span>
+                    </div>
+                  </div>
+                </>
+              ) : (
+                <>
+                  {/* 1. Tesoureiro */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">TESOURARIA / RECEBEDOR</span>
+                    <div className="h-14 flex items-center justify-center">
+                      {sigImg ? (
+                        <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" />
+                      ) : null}
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.treasurerName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        {rec.treasurerRole || 'Tesoureiro Geral'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 2. Pastor Dirigente */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">DIRETORIA / PASTOR</span>
+                    <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
+                      (Visto Pastoral)
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.pastorName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        {rec.pastorRole || 'Pastor Dirigente / Presidente'}
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* 3. Contribuinte / Entregador */}
+                  <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
+                    <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">CONTRIBUINTE / ENTREGADOR</span>
+                    <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
+                      (Visto de Conferência)
+                    </div>
+                    <div>
+                      <div className="w-full border-b border-slate-400 mb-1" />
+                      <span className="font-black text-slate-900 text-[10px] uppercase block leading-tight truncate">
+                        {rec.personName}
+                      </span>
+                      <span className="text-[8px] text-slate-500 font-medium block truncate">
+                        Entregador dos Valores
+                      </span>
+                    </div>
+                  </div>
+                </>
+              )}
+            </div>
+
+            {/* Faixa de Auditoria e Emissão ("Quem emitiu esse recibo") */}
+            <div className="mt-3.5 bg-slate-50 border border-slate-200 rounded-xl p-2.5 text-center space-y-0.5">
+              <p className="text-[10px] font-black uppercase text-teal-950 tracking-wider">
+                Documento Emitido por: {(rec.issuerName || rec.treasurerName || session.name).toUpperCase()} ({rec.issuerRole || 'Tesouraria Local / Geral'})
+              </p>
+              <p className="text-[9px] text-slate-500 font-medium">
+                Emissão: {new Date(rec.createdAt || rec.date).toLocaleDateString('pt-BR')} às {new Date(rec.createdAt || rec.date).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })} • Sistema de Gestão Financeira Eclesiástica ADGU • Autenticação Contábil Nº {rec.number}
+              </p>
+            </div>
+          </div>
+        ) : signatureLayout === 'SINGLE_PASTOR' || signatureLayout === 'SINGLE_TREASURER' ? (
           <div className={`pt-2 max-w-md mx-auto text-center ${isCompact ? 'pt-1' : 'pt-2'}`}>
-            <div className={`p-3 bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isLarge ? 'min-h-[160px]' : isCompact ? 'min-h-[80px]' : 'min-h-[120px]'}`}>
+            <div className={`p-3 bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isCompact ? 'min-h-[80px]' : 'min-h-[120px]'}`}>
               <span className="text-[9px] font-black text-teal-800 uppercase tracking-wider block">
                 {signatureLayout === 'SINGLE_TREASURER' ? 'TESOURARIA GERAL' : 'DIRETORIA / DIRIGENTE RESPONSÁVEL'}
               </span>
-              <div className={`flex items-center justify-center ${isLarge ? 'h-24' : isCompact ? 'h-10' : 'h-16'}`}>
+              <div className={`flex items-center justify-center ${isCompact ? 'h-10' : 'h-16'}`}>
                 {sigImg ? (
                   <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" />
                 ) : null}
               </div>
               <div className="w-4/5 mx-auto border-b-2 border-slate-700 mb-1" />
-              <span className={`font-black text-slate-900 uppercase block ${isLarge ? 'text-sm' : 'text-xs'}`}>
+              <span className="font-black text-slate-900 uppercase block text-xs">
                 {signatureLayout === 'SINGLE_TREASURER' ? rec.treasurerName : rec.pastorName}
               </span>
               <span className="text-[9px] text-slate-500 font-medium block">
@@ -1869,23 +2217,23 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
           </div>
         ) : (
           <div className={`grid grid-cols-2 gap-3 text-center ${isCompact ? 'pt-1 gap-2' : 'pt-2'}`}>
-            <div className={`bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isLarge ? 'p-3.5 min-h-[160px]' : isCompact ? 'p-1.5 min-h-[80px]' : 'p-2.5 min-h-[120px]'}`}>
+            <div className={`bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isCompact ? 'p-1.5 min-h-[80px]' : 'p-2.5 min-h-[120px]'}`}>
               <span className="text-[8px] font-black text-teal-800 uppercase tracking-wider block">TESOURARIA GERAL</span>
-              <div className={`flex items-center justify-center ${isLarge ? 'h-24' : isCompact ? 'h-10' : 'h-16'}`}>
+              <div className={`flex items-center justify-center ${isCompact ? 'h-10' : 'h-16'}`}>
                 {sigImg ? (
                   <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" />
                 ) : null}
               </div>
               <div className="w-full border-b border-slate-500 mb-1" />
-              <span className={`font-black text-slate-900 leading-tight block ${isLarge ? 'text-xs' : 'text-[10px]'}`}>{rec.treasurerName.toUpperCase()}</span>
+              <span className="font-black text-slate-900 leading-tight block text-[10px]">{rec.treasurerName.toUpperCase()}</span>
               <span className="text-[8px] text-slate-500 font-medium block">{rec.treasurerRole}</span>
             </div>
 
-            <div className={`bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isLarge ? 'p-3.5 min-h-[160px]' : isCompact ? 'p-1.5 min-h-[80px]' : 'p-2.5 min-h-[120px]'}`}>
+            <div className={`bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isCompact ? 'p-1.5 min-h-[80px]' : 'p-2.5 min-h-[120px]'}`}>
               <span className="text-[8px] font-black text-teal-800 uppercase tracking-wider block">DIRETORIA / DIRIGENTE</span>
-              <div className={`bg-white ${isLarge ? 'h-24' : isCompact ? 'h-10' : 'h-16'}`} />
+              <div className={`bg-white ${isCompact ? 'h-10' : 'h-16'}`} />
               <div className="w-full border-b border-slate-500 mb-1" />
-              <span className={`font-black text-slate-900 leading-tight block ${isLarge ? 'text-xs' : 'text-[10px]'}`}>{rec.pastorName.toUpperCase()}</span>
+              <span className="font-black text-slate-900 leading-tight block text-[10px]">{rec.pastorName.toUpperCase()}</span>
               <span className="text-[8px] text-slate-500 font-medium block">{rec.pastorRole}</span>
             </div>
           </div>
@@ -1909,6 +2257,12 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
           </div>
         )}
 
+        {printMode === 'SMALL' && (
+          <div className="flex justify-center p-4">
+            {renderCard(activeReceipt, 'COMPROVANTE OFICIAL', 'SMALL')}
+          </div>
+        )}
+
         {printMode === '2VIAS' && (
           <div className="space-y-6">
             {renderCard(activeReceipt, '1ª VIA - IGREJA / TESOURARIA', 'NORMAL')}
@@ -1922,12 +2276,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         {printMode === 'MULTI' && (
           <div className="space-y-4">
             {multiPrintList.map((rec, index) => {
-              const isPageBreak = index > 0 && index % 3 === 0;
+              const perPage = Number(multiPrintLayout) || 3;
+              const isPageBreak = index > 0 && index % perPage === 0;
               return (
                 <React.Fragment key={`${rec.id}-${index}`}>
                   {isPageBreak && <div style={{ pageBreakAfter: 'always' }} />}
-                  {renderCard(rec, `VIA CONTÁBIL #${index + 1}`, 'COMPACT')}
-                  {index % 3 < 2 && index < multiPrintList.length - 1 && (
+                  {renderCard(rec, `VIA CONTÁBIL #${index + 1}`, perPage === 2 ? 'NORMAL' : 'COMPACT')}
+                  {index % perPage < perPage - 1 && index < multiPrintList.length - 1 && (
                     <div className="text-center text-[10px] text-slate-400 border-b border-dashed border-slate-400 py-0.5 select-none">
                       - - - - - - - - - - - - ✂ Corte Aqui - - - - - - - - - - - -
                     </div>
@@ -1938,6 +2293,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
           </div>
         )}
       </div>
+
+      {/* Elemento Oculto para Exportação Nítida de Foto / Imagem PNG */}
+      {receiptToExportImage && (
+        <div id="receipt-hidden-photo-export" className="fixed -left-[9999px] top-0 pointer-events-none bg-white p-6 w-[480px]">
+          {renderCard(receiptToExportImage, 'COMPROVANTE OFICIAL', 'SMALL')}
+        </div>
+      )}
 
       {/* Screen Header Banner */}
       <div className="bg-gradient-to-br from-teal-900 via-teal-800 to-slate-900 rounded-3xl p-4 sm:p-8 text-white shadow-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
@@ -2499,6 +2861,26 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
               </div>
 
               <div className="flex items-center gap-2 flex-wrap">
+                {/* Seletor de layout por página */}
+                <div className="flex items-center gap-1 bg-teal-950/70 p-1 rounded-xl border border-teal-700/50">
+                  <span className="text-[10px] text-teal-200 font-bold px-1.5 hidden sm:inline">Por Folha:</span>
+                  {(['2', '3', '4'] as const).map(layout => (
+                    <button
+                      key={layout}
+                      type="button"
+                      onClick={() => setMultiPrintLayout(layout)}
+                      className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all ${
+                        multiPrintLayout === layout
+                          ? 'bg-white text-teal-950 shadow-xs'
+                          : 'text-teal-200 hover:bg-white/10'
+                      }`}
+                      title={`${layout} recibos por página`}
+                    >
+                      {layout}x
+                    </button>
+                  ))}
+                </div>
+
                 <button
                   type="button"
                   onClick={() => {
@@ -2506,10 +2888,27 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                     handlePrint('MULTI', undefined, selectedList);
                   }}
                   className="px-3.5 py-2 bg-white text-teal-950 hover:bg-teal-50 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-md"
-                  title="Imprime todos os recibos selecionados agrupados na folha A4 (3 por página)"
+                  title={`Imprime os ${selectedHistoryIds.length} recibos selecionados na mesma página (${multiPrintLayout} por folha)`}
                 >
                   <Printer size={15} />
-                  <span>Imprimir na A4 (3 por Folha)</span>
+                  <span>Imprimir ({multiPrintLayout} por Folha)</span>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={isExportingImage}
+                  onClick={async () => {
+                    const selectedList = filteredReceipts.filter(r => selectedHistoryIds.includes(r.id));
+                    for (const item of selectedList) {
+                      await downloadReceiptAsImage(item);
+                      await new Promise(res => setTimeout(res, 250));
+                    }
+                  }}
+                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md"
+                  title="Baixa a foto/imagem (PNG) de cada um dos recibos selecionados"
+                >
+                  <Camera size={15} />
+                  <span>{isExportingImage ? 'Gerando Fotos...' : 'Baixar Fotos (PNG)'}</span>
                 </button>
 
                 <button
@@ -2522,7 +2921,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                   title="Baixa PDF A4 com todos os selecionados agrupados"
                 >
                   <FileText size={15} />
-                  <span>Baixar PDF A4 em Lote</span>
+                  <span>Baixar PDF A4</span>
                 </button>
 
                 <button
@@ -2574,7 +2973,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                     <th className="p-3">Congregação / Favorecido</th>
                     <th className="p-3">Detalhamento</th>
                     <th className="p-3 text-right">Valor Total</th>
-                    <th className="p-3 text-center">Ações (Olhinho / Whats / A4)</th>
+                    <th className="p-3 text-center">Ações (Olhinho / Whats / Foto / A4)</th>
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-100 font-medium">
@@ -2637,6 +3036,16 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                               className="p-1.5 rounded-xl bg-blue-50 text-[#2D7FF9] hover:bg-[#2D7FF9] hover:text-white transition-all shadow-xs"
                             >
                               <MessageCircle size={15} />
+                            </button>
+
+                            {/* Baixar Foto do Recibo (PNG) */}
+                            <button
+                              type="button"
+                              onClick={() => downloadReceiptAsImage(r)}
+                              title="Baixar Foto do Recibo (Imagem PNG em alta resolução)"
+                              className="p-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-all shadow-xs"
+                            >
+                              <Camera size={15} />
                             </button>
 
                             {/* Imprimir A4 Limpo */}
@@ -2862,6 +3271,18 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
             </div>
 
             <div className="flex items-center gap-2 flex-wrap w-full md:w-auto justify-end">
+              {/* Baixar Foto (PNG) */}
+              <button
+                type="button"
+                disabled={isExportingImage}
+                onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
+                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md"
+                title="Baixar este recibo como Foto/Imagem (PNG em alta resolução) para sua galeria ou enviar como imagem"
+              >
+                <Camera size={16} />
+                <span>{isExportingImage ? 'Gerando Foto...' : 'Baixar Foto (PNG)'}</span>
+              </button>
+
               {/* WhatsApp Button */}
               <button
                 type="button"
@@ -2911,8 +3332,20 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
           <div className="w-full max-w-5xl bg-white border border-slate-200 rounded-2xl p-3 my-3 shadow-md flex flex-wrap items-center justify-between gap-3 text-xs sticky top-[76px] z-20">
             <div className="flex items-center gap-1.5 flex-wrap">
               <span className="font-black text-slate-800 text-[10px] uppercase tracking-wider flex items-center gap-1 mr-1">
-                <Printer size={14} className="text-teal-700" /> Formatos para Folha A4:
+                <Printer size={14} className="text-teal-700" /> Formatos de Recibo:
               </span>
+              <button
+                type="button"
+                onClick={() => setModalMode('SMALL')}
+                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
+                  modalMode === 'SMALL'
+                    ? 'bg-emerald-800 text-white shadow-xs'
+                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
+                }`}
+                title="Tamanho pequeno normal / comprovante padrão - Ideal para baixar foto e enviar"
+              >
+                Recibo Pequeno (Foto/Comprovante)
+              </button>
               <button
                 type="button"
                 onClick={() => {
@@ -2951,7 +3384,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                 }}
                 className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
                   modalMode === 'MULTI'
-                    ? 'bg-emerald-800 text-white shadow-xs'
+                    ? 'bg-teal-900 text-white shadow-xs'
                     : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
                 }`}
                 title="Folha A4 preenchida com 3 vias/recibos para economia de papel"
@@ -2999,8 +3432,30 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
             </div>
           </div>
 
-          {/* CORPO DO RECIBO: SIMULAÇÃO REALISTA DA FOLHA A4 */}
+          {/* CORPO DO RECIBO: SIMULAÇÃO REALISTA DA FOLHA A4 OU FORMATO COMPACTO */}
           <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl p-4 sm:p-8 my-4 border border-slate-300">
+            {modalMode === 'SMALL' && (
+              <div className="space-y-4">
+                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
+                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
+                    Formato Recibo Pequeno / Comprovante Normal
+                  </div>
+                  <button
+                    type="button"
+                    disabled={isExportingImage}
+                    onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
+                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black flex items-center gap-1 shadow-xs"
+                  >
+                    <Camera size={14} />
+                    <span>Baixar Foto (PNG)</span>
+                  </button>
+                </div>
+                <div className="flex justify-center p-2">
+                  {renderCard(viewingReceiptModal, 'COMPROVANTE OFICIAL', 'SMALL')}
+                </div>
+              </div>
+            )}
+
             {modalMode === 'SINGLE' && (
               <div>
                 <div className="mb-4 text-center text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-100 pb-2">

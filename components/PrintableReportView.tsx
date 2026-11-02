@@ -141,6 +141,9 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
             </p>
             <p className="text-[11px] font-black text-[#1d4ed8] uppercase leading-snug pt-0.5">
               COMPETÊNCIA: {data.competence}
+              {data.dateRangeLabel && (
+                <span className="ml-2 font-bold text-slate-600">• PERÍODO: {data.dateRangeLabel}</span>
+              )}
             </p>
           </div>
         </div>
@@ -174,17 +177,17 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
           {/* RESUMO DO ADM */}
           <div>
             <div className="bg-[#1d4ed8] text-white px-3.5 py-1.5 rounded-lg mb-2.5">
-              <h3 className="text-xs font-black uppercase tracking-widest">RESUMO</h3>
+              <h3 className="text-xs font-black uppercase tracking-widest">RESUMO FINANCEIRO GERAL</h3>
             </div>
             <div className="bg-blue-50/50 border border-blue-100 rounded-xl px-4 py-3 space-y-1.5 print:bg-transparent print:border-slate-300">
               <DottedRow
-                label="RECEITA"
+                label="RECEITA TOTAL"
                 value={data.totalRevenue}
                 bold
                 highlight="blue"
               />
               <DottedRow
-                label="DESPESA"
+                label="DESPESA TOTAL"
                 value={data.totalExpense}
                 bold
                 highlight="default"
@@ -197,6 +200,84 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
               />
             </div>
           </div>
+
+          {/* DEMONSTRATIVO POR UNIDADE / REGRA MINISTERIAL ADGU DE ZERAMENTO */}
+          {data.congregationSummaries && data.congregationSummaries.length > 0 && (
+            <div>
+              <div className="bg-[#1d4ed8] text-white px-3.5 py-1.5 rounded-lg mb-2 flex justify-between items-center">
+                <h3 className="text-xs font-black uppercase tracking-widest">
+                  DEMONSTRATIVO POR UNIDADE (REGRA MINISTERIAL DE ZERAMENTO)
+                </h3>
+                <span className="text-[9px] bg-blue-900/80 text-blue-100 px-2 py-0.5 rounded font-black uppercase tracking-wider">
+                  Sede Define o Resultado
+                </span>
+              </div>
+              <p className="text-[10px] text-slate-500 italic mb-2 px-1">
+                Todas as congregações encerram com saldo zerado (diferença positiva transferida para Outras Despesas). A Sede não zera e define o resultado final do Ministério.
+              </p>
+              <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+                <div className="bg-slate-100 font-black text-slate-700 grid grid-cols-12 px-3 py-2 text-[10px] uppercase">
+                  <div className="col-span-4 sm:col-span-5">Unidade / Congregação</div>
+                  <div className="col-span-2 text-right">Entradas</div>
+                  <div className="col-span-2 text-right">Saídas</div>
+                  <div className="col-span-2 text-right">Zeramento</div>
+                  <div className="col-span-2 sm:col-span-1 text-right">Saldo Final</div>
+                </div>
+                <div className="divide-y divide-slate-100">
+                  {data.congregationSummaries.map((c) => (
+                    <div
+                      key={c.institutionName}
+                      className={`grid grid-cols-12 px-3 py-2 items-center text-[11px] ${
+                        c.isSede ? 'bg-blue-50/80 font-bold border-l-4 border-blue-600' : ''
+                      }`}
+                    >
+                      <div className="col-span-4 sm:col-span-5 flex items-center gap-1.5 truncate">
+                        <span className="font-bold text-slate-900 truncate">{c.institutionName}</span>
+                        {c.isSede ? (
+                          <span className="text-[8px] bg-blue-600 text-white px-1.5 py-0.5 rounded font-black uppercase shrink-0">
+                            SEDE (DEFINE RESULTADO)
+                          </span>
+                        ) : c.finalBalance === 0 ? (
+                          <span className="text-[8px] bg-slate-100 text-slate-600 px-1 py-0.5 rounded font-bold uppercase shrink-0">
+                            ZERADO
+                          </span>
+                        ) : (
+                          <span className="text-[8px] bg-rose-100 text-rose-700 px-1 py-0.5 rounded font-bold uppercase shrink-0">
+                            DÉFICIT
+                          </span>
+                        )}
+                      </div>
+                      <div className="col-span-2 text-right font-mono text-slate-700">
+                        {formatBRL(c.totalRevenue)}
+                      </div>
+                      <div className="col-span-2 text-right font-mono text-slate-700">
+                        {formatBRL(c.totalExpense)}
+                      </div>
+                      <div className="col-span-2 text-right font-mono text-amber-700">
+                        {c.zeroingAdjustment > 0 ? formatBRL(c.zeroingAdjustment) : '—'}
+                      </div>
+                      <div
+                        className={`col-span-2 sm:col-span-1 text-right font-mono font-black ${
+                          c.finalBalance < 0
+                            ? 'text-rose-700'
+                            : c.isSede
+                            ? 'text-blue-700'
+                            : 'text-slate-800'
+                        }`}
+                      >
+                        {formatBRL(c.finalBalance)}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              </div>
+              {data.totalZeroingAdjustment && data.totalZeroingAdjustment > 0 ? (
+                <p className="text-[10px] text-amber-800 font-medium italic mt-1.5 px-1 bg-amber-50/60 py-1 rounded">
+                  * Total de {formatBRL(data.totalZeroingAdjustment)} em diferenças positivas de congregações incorporado em "Outras Despesas Ministeriais" para zeramento contábil.
+                </p>
+              ) : null}
+            </div>
+          )}
 
           {/* Assinaturas */}
           <div className="grid grid-cols-2 gap-10 pt-6 px-4 print:pt-5">
@@ -239,7 +320,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
   const unitName = (normData.institutionName || 'CONGREGAÇÃO LOCAL').toUpperCase();
   const rawDate = normData.reportDate || normData.dateLabel || '';
   const dateFormatted = formatDateBR(rawDate) || 'N/D';
-  const competence = getCompetenceFromDate(rawDate) || normData.dateLabel || 'COMPETÊNCIA ATUAL';
+  const competence = normData.competence || getCompetenceFromDate(rawDate) || normData.dateLabel || 'COMPETÊNCIA ATUAL';
   const totalSaidas =
     (normData.sedeExpense || 0) +
     (normData.prebendaExpense || 0) +

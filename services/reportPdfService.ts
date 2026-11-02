@@ -84,23 +84,38 @@ export interface ConsolidatedLineItem {
   value: number;
 }
 
+export interface CongregationBalanceSummary {
+  institutionName: string;
+  isSede: boolean;
+  totalRevenue: number;
+  totalExpense: number;
+  operationalBalance: number;
+  zeroingAdjustment: number;
+  finalBalance: number;
+  status: 'ZERADO' | 'DÉFICIT' | 'SUPERÁVIT (SEDE)' | 'DÉFICIT (SEDE)';
+}
+
 export interface ConsolidatedReportResult {
   institutionTitle: string;
   cnpj: string;
   president: string;
   competence: string;
+  dateRangeLabel?: string;
   revenueItems: ConsolidatedLineItem[];
   expenseItems: ConsolidatedLineItem[];
   totalRevenue: number;
   totalExpense: number;
   surplusOrDeficit: number;
   isMathVerified: boolean;
+  congregationSummaries?: CongregationBalanceSummary[];
+  totalZeroingAdjustment?: number;
 }
 
 export interface OfficialReportPDFData {
   institutionName: string;
   dateLabel: string;
   reportDate?: string; // Exact weekly date YYYY-MM-DD or DD/MM/AAAA
+  competence?: string; // Manual Competence Month/Year (e.g. 10/2026)
   reporterName: string;
   tithes: number;
   offers: number;
@@ -177,7 +192,6 @@ export const normalizeCategoryText = (s: string): string =>
     .trim();
 
 export const BASE_REVENUE_CATEGORIES = [
-  'RECEITA',
   'DÍZIMOS',
   'OFERTAS',
   'OFERTAS ESPECIAIS',
@@ -185,16 +199,11 @@ export const BASE_REVENUE_CATEGORIES = [
 
 export const BASE_EXPENSE_CATEGORIES = [
   'REPASSE SEDE (20%)',
-  'PREBENDA MINISTERIAL (20%)',
-  'AJUDA MISSIONÁRIA',
+  'PROVENTOS MINISTERIAIS (20%)',
   'ALUGUEL',
   'ÁGUA',
   'ENERGIA',
-  'ÁGUA E COPOS',
-  'MATERIAL DE LIMPEZA',
-  'SANTA CEIA',
-  'GASOLINA',
-  'MATERIAL SECRETARIA/TESOURARIA',
+  'COPOS E MATERIAL DE LIMPEZA',
   'OUTRAS DESPESAS MINISTERIAIS',
 ] as const;
 
@@ -228,22 +237,6 @@ export function classifyRevenueCategory(rawCategoryOrDesc: string): string {
     return 'REPASSE SEDE';
   }
   const norm = normalizeCategoryText(rawCategoryOrDesc);
-  if (
-    !norm ||
-    norm === 'RECEITA' ||
-    norm === 'GERAL' ||
-    norm === 'RECEITA FINANCEIRA' ||
-    norm === 'RECEITAS FINANCEIRAS' ||
-    norm === 'RENDIMENTOS' ||
-    norm === 'RENDIMENTOS BANCARIOS' ||
-    norm === 'ALUGUEIS' ||
-    norm === 'ALUGUEIS / CESSAO' ||
-    norm === 'OUTRA RECEITA' ||
-    norm === 'OUTRAS RECEITAS' ||
-    norm === 'OUTRAS ENTRADAS'
-  ) {
-    return 'RECEITA';
-  }
   if (norm === 'DIZIMO' || norm === 'DIZIMOS') {
     return 'DÍZIMOS';
   }
@@ -256,6 +249,24 @@ export function classifyRevenueCategory(rawCategoryOrDesc: string): string {
     norm === 'OFERTA DE MISSOES'
   ) {
     return 'OFERTAS ESPECIAIS';
+  }
+  if (
+    !norm ||
+    norm === 'RECEITA' ||
+    norm === 'GERAL' ||
+    norm === 'RECEITA FINANCEIRA' ||
+    norm === 'RECEITAS FINANCEIRAS' ||
+    norm === 'RENDIMENTOS' ||
+    norm === 'RENDIMENTOS BANCARIOS' ||
+    norm === 'ALUGUEIS' ||
+    norm === 'ALUGUEIS / CESSAO' ||
+    norm === 'OUTRA RECEITA' ||
+    norm === 'OUTRAS RECEITAS' ||
+    norm === 'OUTRAS ENTRADAS' ||
+    norm === 'DOACAO' ||
+    norm === 'EVENTOS'
+  ) {
+    return 'OUTRAS RECEITAS';
   }
   return rawCategoryOrDesc.trim().toUpperCase();
 }
@@ -276,9 +287,12 @@ export function classifyExpenseCategory(rawCategoryOrDesc: string): string {
     norm === 'PREBENDA MINISTERIAL' ||
     norm === 'PREBENDA PASTORAL' ||
     norm === 'PREBENDA' ||
-    norm === 'PREBENDA (20%)'
+    norm === 'PREBENDA (20%)' ||
+    norm === 'PROVENTOS MINISTERIAIS (20%)' ||
+    norm === 'PROVENTOS MINISTERIAIS' ||
+    norm === 'PROVENTOS'
   ) {
-    return 'PREBENDA MINISTERIAL (20%)';
+    return 'PROVENTOS MINISTERIAIS (20%)';
   }
   if (
     norm === 'AJUDA MISSIONARIA' ||
@@ -291,16 +305,6 @@ export function classifyExpenseCategory(rawCategoryOrDesc: string): string {
   }
   if (norm === 'ALUGUEL' || norm === 'ALUGUEL DO PREDIO') {
     return 'ALUGUEL';
-  }
-  if (
-    norm === 'AGUA E COPOS' ||
-    norm === 'AGUA MINERAL' ||
-    norm === 'COPOS' ||
-    norm === 'COPOS DESCARTAVEIS' ||
-    norm === 'GARRAFAO' ||
-    norm === 'GARRAFAO DE AGUA'
-  ) {
-    return 'ÁGUA E COPOS';
   }
   if (norm === 'AGUA' || norm === 'AGUA E ESGOTO' || norm === 'CAGECE' || norm === 'SANEAMENTO') {
     return 'ÁGUA';
@@ -315,11 +319,19 @@ export function classifyExpenseCategory(rawCategoryOrDesc: string): string {
     return 'ENERGIA';
   }
   if (
+    norm === 'AGUA E COPOS' ||
+    norm === 'AGUA MINERAL' ||
+    norm === 'COPOS' ||
+    norm === 'COPOS DESCARTAVEIS' ||
+    norm === 'GARRAFAO' ||
+    norm === 'GARRAFAO DE AGUA' ||
+    norm === 'COPO E MATERIAL DE LIMPEZA' ||
+    norm === 'COPOS E MATERIAL DE LIMPEZA' ||
     norm === 'MATERIAL DE LIMPEZA' ||
     norm === 'LIMPEZA' ||
     norm === 'PRODUTOS DE LIMPEZA'
   ) {
-    return 'MATERIAL DE LIMPEZA';
+    return 'COPOS E MATERIAL DE LIMPEZA';
   }
   if (norm === 'SANTA CEIA' || norm === 'CEIA' || norm === 'ELEMENTOS SANTA CEIA') {
     return 'SANTA CEIA';
@@ -342,7 +354,8 @@ export function classifyExpenseCategory(rawCategoryOrDesc: string): string {
     norm === 'OUTRAS DESPESAS MINISTERIAIS' ||
     norm === 'DESPESAS MINISTERIAIS' ||
     norm === 'OUTRAS DESPESAS' ||
-    norm === 'DIVERSOS'
+    norm === 'DIVERSOS' ||
+    norm.includes('ZERAMENTO')
   ) {
     return 'OUTRAS DESPESAS MINISTERIAIS';
   }
@@ -371,17 +384,43 @@ export function isReportExemptFromDiscount(report: FinancialReport, users?: User
 
 /**
  * Motor de Consolidação Financeira Geral (EXCLUSIVO DO ADMINISTRADOR).
- * Agrupa todos os relatórios e transações da competência em APENAS UM
+ * Agrupa todos os relatórios e transações da competência/período em APENAS UM
  * Relatório Financeiro Geral Consolidado com RECEITA, DESPESAS e SUPERÁVIT OU DÉFICIT.
+ * 
+ * Regra Ministerial ADGU: Todas as congregações encerram com saldo zerado (ou negativo caso tenham déficit).
+ * Qualquer diferença positiva das congregações é transferida para "OUTRAS DESPESAS (ZERAMENTO / REPASSE SEDE)".
+ * Exceção: Apenas a SEDE não é zerada, mantendo o resultado real do Ministério (positivo ou negativo).
  */
 export function consolidateFinancialData(params: {
   reports: FinancialReport[];
   transactions: DailyTransaction[];
   competenceLabel?: string;
+  startDate?: string;
+  endDate?: string;
+  dateRangeLabel?: string;
+  applyCongregationZeroing?: boolean;
   settings?: Partial<SystemSettings> | null;
   users?: UserAccount[];
 }): ConsolidatedReportResult {
-  const { reports, transactions, competenceLabel, settings, users } = params;
+  const {
+    reports,
+    transactions,
+    competenceLabel,
+    startDate,
+    endDate,
+    dateRangeLabel,
+    applyCongregationZeroing = true,
+    settings,
+    users,
+  } = params;
+
+  const isDateInRange = (dateStr?: string): boolean => {
+    if (!dateStr) return true;
+    const clean = dateStr.slice(0, 10);
+    if (startDate && clean < startDate) return false;
+    if (endDate && clean > endDate) return false;
+    return true;
+  };
 
   const revenueMap = new Map<string, number>();
   const expenseMap = new Map<string, number>();
@@ -407,6 +446,41 @@ export function consolidateFinancialData(params: {
     expenseMap.set(key, roundCents((expenseMap.get(key) || 0) + val));
   };
 
+  // Tracking per unit for Ministerial Balance Zeroing Rule
+  const unitTotals = new Map<
+    string,
+    {
+      institutionName: string;
+      isSede: boolean;
+      revenue: number;
+      expense: number;
+    }
+  >();
+
+  const trackUnitRevenue = (instName: string | undefined, amt: number) => {
+    const raw = (instName || 'ADGU SEDE').trim();
+    const key = normalizeCategoryText(raw) || 'ADGU SEDE';
+    let entry = unitTotals.get(key);
+    if (!entry) {
+      const isSede = key.includes('SEDE');
+      entry = { institutionName: raw, isSede, revenue: 0, expense: 0 };
+      unitTotals.set(key, entry);
+    }
+    entry.revenue = roundCents(entry.revenue + amt);
+  };
+
+  const trackUnitExpense = (instName: string | undefined, amt: number) => {
+    const raw = (instName || 'ADGU SEDE').trim();
+    const key = normalizeCategoryText(raw) || 'ADGU SEDE';
+    let entry = unitTotals.get(key);
+    if (!entry) {
+      const isSede = key.includes('SEDE');
+      entry = { institutionName: raw, isSede, revenue: 0, expense: 0 };
+      unitTotals.set(key, entry);
+    }
+    entry.expense = roundCents(entry.expense + amt);
+  };
+
   const embeddedTxIds = new Set<string>();
   const seenReportIds = new Set<string>();
   const uniqueReports: FinancialReport[] = [];
@@ -414,6 +488,8 @@ export function consolidateFinancialData(params: {
   for (const r of reports) {
     if (!r || r.deletedAt) continue;
     if (seenReportIds.has(r.id)) continue;
+    const rDate = (r as any).reportDate || r.date || '';
+    if (!isDateInRange(rDate)) continue;
     seenReportIds.add(r.id);
     uniqueReports.push(r);
   }
@@ -437,7 +513,8 @@ export function consolidateFinancialData(params: {
   >();
 
   for (const r of uniqueReports) {
-    const unitKey = `${normalizeCategoryText(r.institutionName || '')}__${(r.date || '').slice(0, 7)}`;
+    const unitName = r.institutionName || 'CONGREGAÇÃO';
+    const unitKey = `${normalizeCategoryText(unitName)}__${(r.date || '').slice(0, 7)}`;
     const prev = reportedUnitMonths.get(unitKey) || {
       hasTithes: false,
       hasOffers: false,
@@ -463,7 +540,11 @@ export function consolidateFinancialData(params: {
     addRevenue('DÍZIMOS', tithesVal);
     addRevenue('OFERTAS', offersVal);
     addRevenue('OFERTAS ESPECIAIS', specialVal);
-    addRevenue('RECEITA', finRevVal);
+    if (finRevVal > 0) {
+      addRevenue('OUTRAS RECEITAS', finRevVal);
+    }
+
+    trackUnitRevenue(unitName, tithesVal + offersVal + specialVal + finRevVal);
 
     if (tithesVal > 0) prev.hasTithes = true;
     if (offersVal > 0) prev.hasOffers = true;
@@ -473,10 +554,14 @@ export function consolidateFinancialData(params: {
     for (const item of r.otherRevenues || []) {
       if (!item) continue;
       if (item.id) embeddedTxIds.add(item.id);
-      addRevenue(item.description || 'RECEITA', item.value);
+      const itemVal = roundCents(item.value);
+      addRevenue(item.description || 'OUTRAS RECEITAS', itemVal);
+      trackUnitRevenue(unitName, itemVal);
     }
 
     const noDisc = isReportExemptFromDiscount(r, users);
+    let unitFixedExpenses = 0;
+
     if (!noDisc) {
       // Repasse Sede revenue is EXEMPT from 20% Sede and 20% Prebenda deduction!
       const sedeTransferInReport = (r.otherRevenues || [])
@@ -498,7 +583,8 @@ export function consolidateFinancialData(params: {
       }
 
       addExpense('REPASSE SEDE (20%)', effectiveSedeExpense);
-      addExpense('PREBENDA MINISTERIAL (20%)', effectivePrebendaExpense);
+      addExpense('PROVENTOS MINISTERIAIS (20%)', effectivePrebendaExpense);
+      unitFixedExpenses += effectiveSedeExpense + effectivePrebendaExpense;
     }
 
     const missionsVal = roundCents(r.missions);
@@ -510,15 +596,20 @@ export function consolidateFinancialData(params: {
     const maintenanceVal = roundCents(r.maintenance);
     const socialVal = roundCents(r.social);
 
-    addExpense('AJUDA MISSIONÁRIA', missionsVal);
+    // Ajuda missionária: se teve, soma. Se não teve, não precisa aparecer no relatório
+    if (missionsVal > 0) {
+      addExpense('AJUDA MISSIONÁRIA', missionsVal);
+    }
     addExpense('ALUGUEL', rentVal);
     addExpense('ÁGUA', waterVal);
     addExpense('ENERGIA', energyVal);
-    addExpense('MATERIAL DE LIMPEZA', cleaningVal);
+    addExpense('COPOS E MATERIAL DE LIMPEZA', cleaningVal);
 
-    if (internetVal > 0) addExpense('INTERNET', internetVal);
-    if (maintenanceVal > 0) addExpense('MANUTENÇÃO', maintenanceVal);
-    if (socialVal > 0) addExpense('ASSISTÊNCIA SOCIAL', socialVal);
+    unitFixedExpenses += missionsVal + rentVal + waterVal + energyVal + cleaningVal;
+
+    if (internetVal > 0) { addExpense('INTERNET', internetVal); unitFixedExpenses += internetVal; }
+    if (maintenanceVal > 0) { addExpense('MANUTENÇÃO', maintenanceVal); unitFixedExpenses += maintenanceVal; }
+    if (socialVal > 0) { addExpense('ASSISTÊNCIA SOCIAL', socialVal); unitFixedExpenses += socialVal; }
 
     if (missionsVal > 0) prev.hasMissions = true;
     if (rentVal > 0) prev.hasRent = true;
@@ -532,9 +623,12 @@ export function consolidateFinancialData(params: {
     for (const item of r.otherExpenses || []) {
       if (!item) continue;
       if (item.id) embeddedTxIds.add(item.id);
-      addExpense(item.description || 'OUTRAS DESPESAS MINISTERIAIS', item.value);
+      const itemVal = roundCents(item.value);
+      addExpense(item.description || 'OUTRAS DESPESAS MINISTERIAIS', itemVal);
+      unitFixedExpenses += itemVal;
     }
 
+    trackUnitExpense(unitName, unitFixedExpenses);
     reportedUnitMonths.set(unitKey, prev);
   }
 
@@ -543,10 +637,12 @@ export function consolidateFinancialData(params: {
   for (const tx of transactions) {
     if (!tx || (tx as any).deletedAt || tx.status === 'AGENDADO') continue;
     if (seenTxIds.has(tx.id) || embeddedTxIds.has(tx.id)) continue;
+    if (!isDateInRange(tx.date)) continue;
     seenTxIds.add(tx.id);
 
     const txMonth = (tx.date || '').slice(0, 7);
-    const unitKey = `${normalizeCategoryText(tx.institutionName || '')}__${txMonth}`;
+    const unitName = tx.institutionName || 'ADGU SEDE';
+    const unitKey = `${normalizeCategoryText(unitName)}__${txMonth}`;
     const unitReportState = reportedUnitMonths.get(unitKey);
 
     const rawCat = tx.category || tx.description || '';
@@ -560,34 +656,134 @@ export function consolidateFinancialData(params: {
         if (canonical === 'RECEITA' && unitReportState.hasFinRev) continue;
       }
       addRevenue(rawCat, tx.value);
+      trackUnitRevenue(unitName, tx.value);
     } else {
       if (unitReportState) {
         if (canonical === 'AJUDA MISSIONÁRIA' && unitReportState.hasMissions) continue;
         if (canonical === 'ALUGUEL' && unitReportState.hasRent) continue;
         if (canonical === 'ÁGUA' && unitReportState.hasWater) continue;
         if (canonical === 'ENERGIA' && unitReportState.hasEnergy) continue;
-        if (canonical === 'MATERIAL DE LIMPEZA' && unitReportState.hasCleaning) continue;
+        if (
+          (canonical === 'COPOS E MATERIAL DE LIMPEZA' || canonical === 'MATERIAL DE LIMPEZA') &&
+          unitReportState.hasCleaning
+        )
+          continue;
         if (canonical === 'INTERNET' && unitReportState.hasInternet) continue;
         if (canonical === 'MANUTENÇÃO' && unitReportState.hasMaintenance) continue;
         if (canonical === 'ASSISTÊNCIA SOCIAL' && unitReportState.hasSocial) continue;
       }
       addExpense(rawCat, tx.value);
+      trackUnitExpense(unitName, tx.value);
     }
   }
 
-  const revenueItems: ConsolidatedLineItem[] = Array.from(revenueMap.entries()).map(
-    ([label, value]) => ({
-      label,
-      value: roundCents(value),
-    })
-  );
+  // APLICAÇÃO DA REGRA MINISTERIAL: ZERAMENTO DE CONGREGAÇÕES
+  // Congregações não podem ter saldo positivo no final. Diferenças positivas são colocadas em outras despesas.
+  // Apenas a SEDE não zera (pode ser positivo ou negativo).
+  let totalZeroingAdjustment = 0;
+  const congregationSummaries: CongregationBalanceSummary[] = [];
 
-  const expenseItems: ConsolidatedLineItem[] = Array.from(expenseMap.entries()).map(
-    ([label, value]) => ({
+  const sortedUnits = Array.from(unitTotals.values()).sort((a, b) => {
+    if (a.isSede && !b.isSede) return -1;
+    if (!a.isSede && b.isSede) return 1;
+    return a.institutionName.localeCompare(b.institutionName);
+  });
+
+  for (const unit of sortedUnits) {
+    const opBal = roundCents(unit.revenue - unit.expense);
+    let zeroingAdj = 0;
+    let finalBal = opBal;
+    let status: CongregationBalanceSummary['status'];
+
+    if (unit.isSede) {
+      finalBal = opBal;
+      status = opBal >= 0 ? 'SUPERÁVIT (SEDE)' : 'DÉFICIT (SEDE)';
+    } else {
+      if (applyCongregationZeroing && opBal > 0) {
+        zeroingAdj = opBal;
+        finalBal = 0;
+        status = 'ZERADO';
+        totalZeroingAdjustment = roundCents(totalZeroingAdjustment + zeroingAdj);
+      } else if (opBal < 0) {
+        finalBal = opBal;
+        status = 'DÉFICIT';
+      } else {
+        finalBal = 0;
+        status = 'ZERADO';
+      }
+    }
+
+    congregationSummaries.push({
+      institutionName: unit.institutionName,
+      isSede: unit.isSede,
+      totalRevenue: roundCents(unit.revenue),
+      totalExpense: roundCents(unit.expense),
+      operationalBalance: opBal,
+      zeroingAdjustment: zeroingAdj,
+      finalBalance: finalBal,
+      status,
+    });
+  }
+
+  // Se houve saldo positivo de congregações a zerar, joga em outras despesas conforme solicitado pelo usuário
+  if (totalZeroingAdjustment > 0) {
+    addExpense('OUTRAS DESPESAS MINISTERIAIS', totalZeroingAdjustment);
+  }
+
+  const REVENUE_SORT_ORDER = [
+    'DÍZIMOS',
+    'OFERTAS',
+    'OFERTAS ESPECIAIS',
+    'OUTRAS RECEITAS',
+  ];
+
+  const EXPENSE_SORT_ORDER = [
+    'REPASSE SEDE (20%)',
+    'PROVENTOS MINISTERIAIS (20%)',
+    'AJUDA MISSIONÁRIA',
+    'ALUGUEL',
+    'ÁGUA',
+    'ENERGIA',
+    'COPOS E MATERIAL DE LIMPEZA',
+    'OUTRAS DESPESAS MINISTERIAIS',
+  ];
+
+  const getSortIndex = (label: string, orderList: string[]) => {
+    const idx = orderList.indexOf(label);
+    return idx >= 0 ? idx : 999;
+  };
+
+  const revenueItems: ConsolidatedLineItem[] = Array.from(revenueMap.entries())
+    .map(([label, value]) => ({
       label,
       value: roundCents(value),
+    }))
+    .filter((item) => item.value > 0 || BASE_REVENUE_CATEGORIES.includes(item.label as any))
+    .sort((a, b) => {
+      const idxA = getSortIndex(a.label, REVENUE_SORT_ORDER);
+      const idxB = getSortIndex(b.label, REVENUE_SORT_ORDER);
+      if (idxA !== idxB) return idxA - idxB;
+      return a.label.localeCompare(b.label);
+    });
+
+  const expenseItems: ConsolidatedLineItem[] = Array.from(expenseMap.entries())
+    .map(([label, value]) => ({
+      label,
+      value: roundCents(value),
+    }))
+    .filter((item) => {
+      // Regra Ministerial: "Ajuda missionária, se teve. Se não teve, não precisa aparecer no relatório"
+      if (item.label === 'AJUDA MISSIONÁRIA') {
+        return item.value > 0;
+      }
+      return item.value > 0 || BASE_EXPENSE_CATEGORIES.includes(item.label as any);
     })
-  );
+    .sort((a, b) => {
+      const idxA = getSortIndex(a.label, EXPENSE_SORT_ORDER);
+      const idxB = getSortIndex(b.label, EXPENSE_SORT_ORDER);
+      if (idxA !== idxB) return idxA - idxB;
+      return a.label.localeCompare(b.label);
+    });
 
   const totalRevenue = roundCents(
     revenueItems.reduce((sum, item) => roundCents(sum + item.value), 0)
@@ -604,6 +800,12 @@ export function consolidateFinancialData(params: {
     Math.abs(recomputedExp - totalExpense) < 0.001 &&
     Math.abs(roundCents(recomputedRev - recomputedExp) - surplusOrDeficit) < 0.001;
 
+  const resolvedDateRangeLabel = dateRangeLabel
+    ? dateRangeLabel
+    : startDate && endDate
+    ? `${formatDateBR(startDate)} a ${formatDateBR(endDate)}`
+    : undefined;
+
   return {
     institutionTitle: (
       settings?.institutionName || 'ASSEMBLEIA DE DEUS GERAÇÃO UNIDA'
@@ -611,12 +813,15 @@ export function consolidateFinancialData(params: {
     cnpj: settings?.cnpj || '49.386.673/0001-10',
     president: settings?.president || settings?.pastorName || 'Pr. Antônio Chaves Crus',
     competence: competenceLabel || 'GERAL',
+    dateRangeLabel: resolvedDateRangeLabel,
     revenueItems,
     expenseItems,
     totalRevenue,
     totalExpense,
     surplusOrDeficit,
     isMathVerified,
+    congregationSummaries,
+    totalZeroingAdjustment,
   };
 }
 
@@ -700,7 +905,7 @@ export function formatConsolidatedReportText(data: ConsolidatedReportResult): st
     '',
     `CNPJ: ${data.cnpj}`,
     `PR. PRESIDENTE: ${data.president}`,
-    `COMPETÊNCIA: ${data.competence}`,
+    `COMPETÊNCIA: ${data.competence}${data.dateRangeLabel ? ` (${data.dateRangeLabel})` : ''}`,
     '',
     'RECEITA',
     '',
@@ -716,6 +921,22 @@ export function formatConsolidatedReportText(data: ConsolidatedReportResult): st
     padDots('DESPESA', formatBRL(data.totalExpense)),
     padDots('SUPERÁVIT OU DÉFICIT', formatBRL(data.surplusOrDeficit)),
   ];
+
+  if (data.congregationSummaries && data.congregationSummaries.length > 0) {
+    lines.push('');
+    lines.push('DEMONSTRATIVO POR UNIDADE (REGRA MINISTERIAL)');
+    lines.push('* Congregações encerram com saldo zerado. A Sede define o resultado.');
+    lines.push('');
+    for (const c of data.congregationSummaries) {
+      if (c.isSede) {
+        lines.push(padDots(c.institutionName, `${formatBRL(c.finalBalance)} (${c.status})`));
+      } else if (c.zeroingAdjustment > 0) {
+        lines.push(padDots(c.institutionName, `ZERADO (R$ 0,00)`));
+      } else {
+        lines.push(padDots(c.institutionName, `${formatBRL(c.finalBalance)} (${c.status})`));
+      }
+    }
+  }
 
   return lines.join('\n');
 }
@@ -737,7 +958,7 @@ export function formatNormalReportText(
 
   const rawDate = data.reportDate || data.dateLabel || '';
   const dateFormatted = formatDateBR(rawDate) || 'N/D';
-  const compFormatted = getCompetenceFromDate(rawDate) || data.dateLabel || 'GERAL';
+  const compFormatted = data.competence || getCompetenceFromDate(rawDate) || data.dateLabel || 'GERAL';
 
   const pastorInfo = getPastorForInstitution(data.institutionName, settings);
   const isMonthly = isReportExemptFromDiscount(data as any) || data.noDiscount;
@@ -909,13 +1130,16 @@ export const buildConsolidatedReportPDF = (
   doc.text(`CNPJ: ${data.cnpj}`, textStartX, 20);
   doc.text(`PR. PRESIDENTE: ${data.president.toUpperCase()}`, textStartX, 26);
   doc.setTextColor(29, 78, 216);
-  doc.text(`COMPETÊNCIA: ${data.competence.toUpperCase()} (RELATÓRIO GERAL CONSOLIDADO)`, textStartX, 32);
+  const compHeader = data.dateRangeLabel
+    ? `COMPETÊNCIA: ${data.competence.toUpperCase()}  |  PERÍODO: ${data.dateRangeLabel.toUpperCase()}`
+    : `COMPETÊNCIA: ${data.competence.toUpperCase()} (RELATÓRIO GERAL CONSOLIDADO)`;
+  doc.text(compHeader, textStartX, 32);
 
   let y = 48;
   const totalLines = data.revenueItems.length + data.expenseItems.length + 3;
-  const isCompact = totalLines > 22;
-  const lineSpacing = isCompact ? 6.2 : 7.5;
-  const fontSize = isCompact ? 9 : 10;
+  const isCompact = totalLines > 20;
+  const lineSpacing = isCompact ? 5.8 : 6.8;
+  const fontSize = isCompact ? 8.5 : 9.5;
 
   const drawSectionHeader = (title: string) => {
     if (y > pageHeight - 30) {
@@ -923,9 +1147,9 @@ export const buildConsolidatedReportPDF = (
       y = 20;
     }
     doc.setFillColor(29, 78, 216);
-    doc.roundedRect(leftMargin, y - 4.5, contentWidth, 7.5, 1.2, 1.2, 'F');
+    doc.roundedRect(leftMargin, y - 4.5, contentWidth, 7.2, 1.2, 1.2, 'F');
     doc.setFont('helvetica', 'bold');
-    doc.setFontSize(10);
+    doc.setFontSize(9.5);
     doc.setTextColor(255, 255, 255);
     doc.text(title, leftMargin + 3, y + 0.8);
     y += lineSpacing + 2;
@@ -976,7 +1200,7 @@ export const buildConsolidatedReportPDF = (
     drawDottedRow(item.label, formatBRL(item.value));
   }
 
-  y += 3;
+  y += 2.5;
 
   // DESPESAS
   drawSectionHeader('DESPESAS');
@@ -984,12 +1208,12 @@ export const buildConsolidatedReportPDF = (
     drawDottedRow(item.label, formatBRL(item.value));
   }
 
-  y += 3;
+  y += 2.5;
 
   // RESUMO
-  drawSectionHeader('RESUMO');
-  drawDottedRow('RECEITA', formatBRL(data.totalRevenue), true, [29, 78, 216]);
-  drawDottedRow('DESPESA', formatBRL(data.totalExpense), true, [30, 41, 59]);
+  drawSectionHeader('RESUMO FINANCEIRO GERAL');
+  drawDottedRow('RECEITA TOTAL', formatBRL(data.totalRevenue), true, [29, 78, 216]);
+  drawDottedRow('DESPESA TOTAL', formatBRL(data.totalExpense), true, [30, 41, 59]);
   drawDottedRow(
     'SUPERÁVIT OU DÉFICIT',
     formatBRL(data.surplusOrDeficit),
@@ -997,9 +1221,34 @@ export const buildConsolidatedReportPDF = (
     data.surplusOrDeficit < 0 ? [185, 28, 28] : [29, 78, 216]
   );
 
+  // DEMONSTRATIVO DE SALDOS POR CONGREGAÇÃO (REGRA MINISTERIAL ADGU)
+  if (data.congregationSummaries && data.congregationSummaries.length > 0) {
+    y += 2.5;
+    drawSectionHeader('DEMONSTRATIVO POR UNIDADE (REGRA DE SALDO ZERADO)');
+    doc.setFont('helvetica', 'italic');
+    doc.setFontSize(7);
+    doc.setTextColor(100, 116, 139);
+    doc.text(
+      '* Congregações encerram com saldo zerado (diferenças positivas repassadas). Apenas a SEDE não zera.',
+      leftMargin + 2,
+      y
+    );
+    y += 4.5;
+
+    for (const c of data.congregationSummaries) {
+      const statusText = c.isSede
+        ? `Saldo Real: ${formatBRL(c.finalBalance)} (${c.status})`
+        : c.zeroingAdjustment > 0
+        ? `Zerado (Repasse: ${formatBRL(c.zeroingAdjustment)}) | Saldo: R$ 0,00`
+        : `Saldo: ${formatBRL(c.finalBalance)} (${c.status})`;
+
+      drawDottedRow(c.institutionName, statusText, c.isSede, c.isSede ? [29, 78, 216] : [71, 85, 105]);
+    }
+  }
+
   // Signature Block
-  const signatureY = Math.min(pageHeight - 22, Math.max(y + 16, pageHeight - 28));
-  if (y + 22 <= pageHeight - 10) {
+  const signatureY = Math.min(pageHeight - 22, Math.max(y + 14, pageHeight - 26));
+  if (y + 18 <= pageHeight - 10) {
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.25);
 
@@ -1079,7 +1328,7 @@ export const buildNormalReportPDF = (
 
   const rawDate = report.reportDate || report.dateLabel || '';
   const dateFormatted = formatDateBR(rawDate) || 'N/D';
-  const compFormatted = getCompetenceFromDate(rawDate) || report.dateLabel || 'GERAL';
+  const compFormatted = report.competence || getCompetenceFromDate(rawDate) || report.dateLabel || 'GERAL';
 
   doc.setFont('helvetica', 'bold');
   doc.setFontSize(11.5);

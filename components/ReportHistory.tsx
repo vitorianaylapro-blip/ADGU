@@ -8,6 +8,7 @@ import {
   getUsers,
   updateReportApprovalStatus,
   updateReportLockStatus,
+  updateReportCompetence,
 } from '../services/storageService';
 import {
   AlertCircle,
@@ -31,6 +32,7 @@ import {
   X,
   Download,
   Camera,
+  Sparkles,
 } from 'lucide-react';
 import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import {
@@ -42,6 +44,8 @@ import {
   formatNormalReportText,
   getDefaultLogoDataUrl,
   OfficialReportPDFData,
+  formatDateBR,
+  getCompetenceFromDate,
 } from '../services/reportPdfService';
 import { PrintableReportView } from './PrintableReportView';
 
@@ -94,6 +98,15 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
   );
   const [filterStatus, setFilterStatus] = useState<'TODOS' | 'APROVADO' | 'PENDENTE' | 'REJEITADO'>('TODOS');
   const [searchTerm, setSearchTerm] = useState<string>('');
+
+  // Custom date range for Consolidated Report (ADM)
+  const [rangeStartDate, setRangeStartDate] = useState<string>('');
+  const [rangeEndDate, setRangeEndDate] = useState<string>('');
+
+  // 1-Click Competence Modification dialog
+  const [editingCompetenceReport, setEditingCompetenceReport] = useState<FinancialReport | null>(null);
+  const [newCompetenceInput, setNewCompetenceInput] = useState<string>('10/2026');
+  const [isSavingCompetence, setIsSavingCompetence] = useState<boolean>(false);
 
   // Selected report for viewing in modal / printing
   const [viewingReport, setViewingReport] = useState<FinancialReport | null>(null);
@@ -195,10 +208,11 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
         if (repInst !== filterInst) return false;
       }
 
-      // Competence filter
+      // Competence filter (manual competence priority)
       if (!allCompetences) {
-        const targetPrefix = `${filterYear}-${filterMonth}`;
-        if (!r.date || !r.date.startsWith(targetPrefix)) return false;
+        const rComp = r.competence || getCompetenceFromDate(r.date);
+        const targetComp = `${filterMonth}/${filterYear}`;
+        if (rComp !== targetComp) return false;
       }
 
       // Status filter
@@ -231,35 +245,96 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
 
   // Consolidated General Report data (for Admin view)
   const competenceReports = useMemo(() => {
+    if (rangeStartDate || rangeEndDate) {
+      return reports.filter((r) => {
+        if (r.deletedAt) return false;
+        const d = r.reportDate || r.date || '';
+        if (rangeStartDate && d < rangeStartDate) return false;
+        if (rangeEndDate && d > rangeEndDate) return false;
+        return true;
+      });
+    }
     if (allCompetences) return reports.filter((r) => !r.deletedAt);
-    const targetPrefix = `${filterYear}-${filterMonth}`;
-    return reports.filter((r) => !r.deletedAt && (r.date || '').startsWith(targetPrefix));
-  }, [reports, allCompetences, filterMonth, filterYear]);
+    const targetComp = `${filterMonth}/${filterYear}`;
+    return reports.filter(
+      (r) => !r.deletedAt && (r.competence || getCompetenceFromDate(r.date)) === targetComp
+    );
+  }, [reports, allCompetences, filterMonth, filterYear, rangeStartDate, rangeEndDate]);
 
   const competenceTransactions = useMemo(() => {
+    if (rangeStartDate || rangeEndDate) {
+      return transactions.filter((t) => {
+        if ((t as any).deletedAt || t.status === 'AGENDADO') return false;
+        const d = t.date || '';
+        if (rangeStartDate && d < rangeStartDate) return false;
+        if (rangeEndDate && d > rangeEndDate) return false;
+        return true;
+      });
+    }
     if (allCompetences) {
       return transactions.filter((t) => !(t as any).deletedAt && t.status !== 'AGENDADO');
     }
-    const targetPrefix = `${filterYear}-${filterMonth}`;
+    const targetComp = `${filterMonth}/${filterYear}`;
     return transactions.filter(
       (t) =>
         !(t as any).deletedAt &&
         t.status !== 'AGENDADO' &&
-        (t.date || '').startsWith(targetPrefix)
+        getCompetenceFromDate(t.date) === targetComp
     );
-  }, [transactions, allCompetences, filterMonth, filterYear]);
+  }, [transactions, allCompetences, filterMonth, filterYear, rangeStartDate, rangeEndDate]);
 
   const consolidatedReport = useMemo(() => {
+    const hasCustomRange = Boolean(rangeStartDate || rangeEndDate);
+    const dateRangeLabel = hasCustomRange
+      ? `${formatDateBR(rangeStartDate) || 'Início'} a ${formatDateBR(rangeEndDate) || 'Fim'}`
+      : undefined;
+
     return consolidateFinancialData({
       reports: competenceReports,
       transactions: competenceTransactions,
-      competenceLabel,
+      competenceLabel: hasCustomRange ? `${competenceLabel} (${dateRangeLabel})` : competenceLabel,
+      startDate: rangeStartDate || undefined,
+      endDate: rangeEndDate || undefined,
+      dateRangeLabel,
+      applyCongregationZeroing: true,
       settings: churchSettings,
       users: usersList,
     });
-  }, [competenceReports, competenceTransactions, competenceLabel, churchSettings, usersList]);
+  }, [
+    competenceReports,
+    competenceTransactions,
+    competenceLabel,
+    rangeStartDate,
+    rangeEndDate,
+    churchSettings,
+    usersList,
+  ]);
 
   // Actions
+  const handleUpdateCompetence = async (reportId: string, newComp: string) => {
+    try {
+      setIsSavingCompetence(true);
+      await updateReportCompetence(reportId, newComp);
+      setReports((prev) =>
+        prev.map((r) => (r.id === reportId ? { ...r, competence: newComp } : r))
+      );
+      setStatusMessage({
+        type: 'success',
+        text: `Competência alterada para ${newComp} com sucesso!`,
+      });
+      setEditingCompetenceReport(null);
+      fetchAllData();
+    } catch (err) {
+      console.error(err);
+      setStatusMessage({
+        type: 'error',
+        text: 'Erro ao alterar a competência do relatório.',
+      });
+    } finally {
+      setIsSavingCompetence(false);
+    }
+  };
+
   const handleDeleteReport = async (id: string) => {
     setConfirmDialog({
       title: 'Excluir Relatório',
@@ -700,9 +775,10 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 const dateFormatted = report.date
                   ? `${report.date.slice(8, 10)}/${report.date.slice(5, 7)}/${report.date.slice(0, 4)}`
                   : 'N/D';
-                const compFormatted = report.date
+                const rawComp = report.date
                   ? `${report.date.slice(5, 7)}/${report.date.slice(0, 4)}`
                   : 'N/D';
+                const activeComp = report.competence || rawComp;
 
                 return (
                   <div
@@ -716,9 +792,22 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                           <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-blue-100 text-[#1d4ed8] border border-blue-200 flex items-center gap-1 shadow-2xs">
                             <Calendar size={12} /> {dateFormatted}
                           </span>
-                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-slate-100 text-slate-700 border border-slate-200">
-                            Semanal ({compFormatted})
+                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1">
+                            <Sparkles size={10} /> Comp: {activeComp}
                           </span>
+                          {session.role === 'ADMIN' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                setEditingCompetenceReport(report);
+                                setNewCompetenceInput(activeComp !== 'N/D' ? activeComp : '10/2026');
+                              }}
+                              className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-600 hover:text-white transition-all shadow-2xs"
+                              title="Alterar o mês de competência deste relatório"
+                            >
+                              Alterar Comp.
+                            </button>
+                          )}
                           {report.locked && (
                             <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
                               <Lock size={10} /> Fechado
@@ -891,9 +980,95 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       {/* ============================================================== */}
       {activeTab === 'CONSOLIDATED_ADM' && session.role === 'ADMIN' && (
         <div className="space-y-4">
+          {/* Caixa de Intervalo de Datas Customizado (Definir Período de Competência) */}
+          <div className="bg-gradient-to-r from-blue-50 via-indigo-50/60 to-slate-50 p-4 sm:p-5 rounded-2xl border border-indigo-100 space-y-3">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div>
+                <h4 className="text-xs font-black uppercase tracking-wide text-slate-900 flex items-center gap-1.5">
+                  <Sparkles size={14} className="text-[#1d4ed8]" /> Intervalo de Datas do Relatório Geral Consolidado
+                </h4>
+                <p className="text-[9px] text-slate-500 font-semibold mt-0.5">
+                  Especifique a data inicial e final para calcular o fechamento da semana ou mês (ex: 26/10 a 02/11 para fechamento de Outubro).
+                </p>
+              </div>
+              {(rangeStartDate || rangeEndDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeStartDate('');
+                    setRangeEndDate('');
+                  }}
+                  className="text-[9px] font-black uppercase text-rose-600 bg-white border border-rose-200 px-3 py-1 rounded-xl hover:bg-rose-50 transition-all self-start"
+                >
+                  Limpar Intervalo (Usar Mês Selecionado)
+                </button>
+              )}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-3">
+              <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-2xs">
+                <span className="text-[9px] font-black text-slate-500 uppercase">De:</span>
+                <input
+                  type="date"
+                  value={rangeStartDate}
+                  onChange={(e) => setRangeStartDate(e.target.value)}
+                  className="text-xs font-black text-slate-800 bg-transparent outline-none cursor-pointer"
+                />
+              </div>
+
+              <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 shadow-2xs">
+                <span className="text-[9px] font-black text-slate-500 uppercase">Até:</span>
+                <input
+                  type="date"
+                  value={rangeEndDate}
+                  onChange={(e) => setRangeEndDate(e.target.value)}
+                  className="text-xs font-black text-slate-800 bg-transparent outline-none cursor-pointer"
+                />
+              </div>
+
+              {/* Botões rápidos */}
+              <div className="flex flex-wrap items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeStartDate('2026-10-26');
+                    setRangeEndDate('2026-11-02');
+                  }}
+                  className="text-[8.5px] font-black uppercase px-2.5 py-1.5 rounded-xl bg-white border border-indigo-200 text-indigo-700 hover:bg-indigo-50 transition-all shadow-2xs"
+                >
+                  Fechamento Outubro (26/10 a 02/11)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setRangeStartDate('2026-10-01');
+                    setRangeEndDate('2026-10-31');
+                  }}
+                  className="text-[8.5px] font-black uppercase px-2.5 py-1.5 rounded-xl bg-white border border-slate-200 text-slate-700 hover:bg-slate-50 transition-all shadow-2xs"
+                >
+                  Outubro Completo (01/10 a 31/10)
+                </button>
+              </div>
+            </div>
+
+            <div className="bg-amber-50 border border-amber-200 rounded-xl p-2.5 text-[9px] text-amber-900 font-semibold flex items-center gap-2">
+              <span className="font-black uppercase bg-amber-200 text-amber-950 px-1.5 py-0.5 rounded text-[8px]">
+                Regra ADGU
+              </span>
+              <span>
+                Todas as congregações encerram com saldo zerado (diferenças positivas alocadas em Outras Despesas). Apenas a <strong>SEDE</strong> mantém o saldo real positivo ou negativo.
+              </span>
+            </div>
+          </div>
+
           <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
             <span className="text-[10px] font-black text-slate-600 uppercase tracking-wider">
-              Consolidação Geral da Competência: <span className="text-[#1d4ed8]">{competenceLabel}</span>
+              Consolidação Geral: <span className="text-[#1d4ed8]">{competenceLabel}</span>
+              {(rangeStartDate || rangeEndDate) && (
+                <span className="ml-2 text-indigo-700 font-bold">
+                  (Período: {formatDateBR(rangeStartDate) || 'Início'} a {formatDateBR(rangeEndDate) || 'Fim'})
+                </span>
+              )}
             </span>
 
             <div className="flex items-center gap-2">
@@ -1229,6 +1404,131 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 alt={selectedPhotoPreview.name || 'Comprovante'}
                 className="max-h-[75vh] max-w-full object-contain rounded-xl shadow-md"
               />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal para Alterar Competência do Relatório (1-Click) */}
+      {editingCompetenceReport && (
+        <div className="fixed inset-0 z-[110] bg-slate-900/60 backdrop-blur-xs flex items-center justify-center p-4 animate-in fade-in duration-200">
+          <div className="bg-white rounded-3xl p-6 max-w-md w-full border border-slate-100 shadow-2xl space-y-4 animate-in zoom-in-95">
+            <div className="flex items-center justify-between pb-3 border-b border-slate-100">
+              <div className="flex items-center gap-2 text-indigo-700 font-black uppercase text-xs">
+                <Sparkles size={16} /> Alterar Mês de Competência
+              </div>
+              <button
+                type="button"
+                onClick={() => setEditingCompetenceReport(null)}
+                className="p-1.5 rounded-xl hover:bg-slate-100 text-slate-400 hover:text-slate-700"
+              >
+                <X size={16} />
+              </button>
+            </div>
+
+            <div className="space-y-1.5 text-xs bg-slate-50 p-3.5 rounded-2xl border border-slate-100">
+              <p className="font-bold text-slate-700">
+                Congregação: <strong className="text-slate-900">{editingCompetenceReport.institutionName}</strong>
+              </p>
+              <p className="font-bold text-slate-700">
+                Data do Relatório: <strong className="text-slate-900">{formatDateBR(editingCompetenceReport.date)}</strong>
+              </p>
+              <p className="text-[10px] text-slate-500 font-semibold">
+                Competência atual: <span className="font-black text-indigo-700">{editingCompetenceReport.competence || getCompetenceFromDate(editingCompetenceReport.date)}</span>
+              </p>
+            </div>
+
+            <div className="space-y-2">
+              <label className="text-[10px] font-black uppercase text-slate-600 block">
+                Selecione o Mês a que este relatório pertence:
+              </label>
+              <div className="grid grid-cols-2 gap-2">
+                <select
+                  value={newCompetenceInput.split('/')[0] || '10'}
+                  onChange={(e) => {
+                    const m = e.target.value;
+                    const y = newCompetenceInput.split('/')[1] || '2026';
+                    setNewCompetenceInput(`${m}/${y}`);
+                  }}
+                  className="bg-white border border-slate-200 rounded-xl p-2.5 text-xs font-black text-slate-900 outline-none focus:border-indigo-600"
+                >
+                  <option value="01">01 - Janeiro</option>
+                  <option value="02">02 - Fevereiro</option>
+                  <option value="03">03 - Março</option>
+                  <option value="04">04 - Abril</option>
+                  <option value="05">05 - Maio</option>
+                  <option value="06">06 - Junho</option>
+                  <option value="07">07 - Julho</option>
+                  <option value="08">08 - Agosto</option>
+                  <option value="09">09 - Setembro</option>
+                  <option value="10">10 - Outubro</option>
+                  <option value="11">11 - Novembro</option>
+                  <option value="12">12 - Dezembro</option>
+                </select>
+                <select
+                  value={newCompetenceInput.split('/')[1] || '2026'}
+                  onChange={(e) => {
+                    const y = e.target.value;
+                    const m = newCompetenceInput.split('/')[0] || '10';
+                    setNewCompetenceInput(`${m}/${y}`);
+                  }}
+                  className="bg-white border border-slate-200 rounded-xl p-2.5 text-xs font-black text-slate-900 outline-none focus:border-indigo-600"
+                >
+                  <option value="2025">2025</option>
+                  <option value="2026">2026</option>
+                  <option value="2027">2027</option>
+                </select>
+              </div>
+
+              <div className="flex items-center gap-1.5 pt-1 flex-wrap">
+                <button
+                  type="button"
+                  onClick={() => setNewCompetenceInput('10/2026')}
+                  className={`text-[8px] font-black uppercase px-2 py-1 rounded-lg border transition-all ${
+                    newCompetenceInput === '10/2026'
+                      ? 'bg-indigo-600 text-white border-indigo-700'
+                      : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
+                  }`}
+                >
+                  Definir Outubro/2026 (Semana Passada)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setNewCompetenceInput('11/2026')}
+                  className={`text-[8px] font-black uppercase px-2 py-1 rounded-lg border transition-all ${
+                    newCompetenceInput === '11/2026'
+                      ? 'bg-indigo-600 text-white border-indigo-700'
+                      : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  Novembro/2026
+                </button>
+              </div>
+            </div>
+
+            <div className="flex gap-2 pt-2">
+              <button
+                type="button"
+                onClick={() => setEditingCompetenceReport(null)}
+                className="flex-1 py-3 bg-slate-100 text-slate-700 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-slate-200 transition-all"
+              >
+                Cancelar
+              </button>
+              <button
+                type="button"
+                disabled={isSavingCompetence}
+                onClick={() =>
+                  handleUpdateCompetence(editingCompetenceReport.id, newCompetenceInput)
+                }
+                className="flex-1 py-3 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all flex items-center justify-center gap-1.5 shadow-md active-scale"
+              >
+                {isSavingCompetence ? (
+                  <RefreshCw className="animate-spin" size={14} />
+                ) : (
+                  <CheckCircle size={14} />
+                )}
+                Salvar Competência
+              </button>
             </div>
           </div>
         </div>
