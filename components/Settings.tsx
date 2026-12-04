@@ -151,7 +151,19 @@ export const Settings: React.FC = () => {
     if (file) {
       try {
         const cleanSig = await removeSignatureBackground(file, { inkMode: 'BLUE' });
-        const updated = { ...settings, [field]: cleanSig };
+        const existingSede = settings.congregationSignatures?.['ADGU SEDE'] || {};
+        const updated = {
+          ...settings,
+          [field]: cleanSig,
+          congregationSignatures: {
+            ...(settings.congregationSignatures || {}),
+            'ADGU SEDE': {
+              ...existingSede,
+              [field]: cleanSig,
+              updatedAt: new Date().toISOString(),
+            },
+          },
+        };
         setSettings(updated);
         if (field === 'treasurerSignature') {
           localStorage.setItem('adgu_treasurer_signature', cleanSig);

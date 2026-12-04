@@ -2,11 +2,17 @@ import React, { useState, useEffect, useRef } from 'react';
 import { UserSession, UserAccount } from '../types';
 import {
   getSettings,
-  saveSettings,
+  saveCongregationSignature,
   getUsers,
   saveUser,
   SystemSettings,
 } from '../services/storageService';
+import {
+  DEFAULT_CONGREGATIONS,
+  getPastorForInstitution,
+  getSignaturesForInstitution,
+  normalizeInstitutionKey,
+} from '../services/reportPdfService';
 import {
   fileToDataUrl,
   removeSignatureBackground,
@@ -21,6 +27,7 @@ import {
   SlidersHorizontal,
   PenTool,
   RotateCcw,
+  Building2,
 } from 'lucide-react';
 
 interface SignatureManagerProps {
@@ -31,20 +38,29 @@ type SignerRole = 'TREASURER' | 'PASTOR';
 type InkColor = 'BLUE' | 'BLACK' | 'ORIGINAL';
 
 export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) => {
+  const isAdmin = session.role === 'ADMIN';
+  const [selectedCongregation, setSelectedCongregation] = useState<string>(
+    session.institution || 'ADGU SEDE'
+  );
+  const [availableCongregations, setAvailableCongregations] = useState<string[]>([
+    session.institution || 'ADGU SEDE',
+  ]);
+
   const [activeRole, setActiveRole] = useState<SignerRole>('TREASURER');
   const [settings, setSettings] = useState<SystemSettings | null>(null);
+  const [allUsers, setAllUsers] = useState<UserAccount[]>([]);
   const [currentUser, setCurrentUser] = useState<UserAccount | null>(null);
   const [loading, setLoading] = useState(true);
 
-  // Saved signatures
+  // Saved signatures for the currently selected congregation
   const [treasurerSig, setTreasurerSig] = useState<string>('');
   const [pastorSig, setPastorSig] = useState<string>('');
 
-  // Editable names shown on document preview
+  // Editable names shown on document preview for this congregation
   const [treasurerName, setTreasurerName] = useState<string>(session.name || 'Tesoureiro Local');
-  const [treasurerRole, setTreasurerRole] = useState<string>('Tesoureiro Geral');
+  const [treasurerRole, setTreasurerRole] = useState<string>('Tesoureiro Local');
   const [pastorName, setPastorName] = useState<string>('Pr. Antônio Chaves Crus');
-  const [pastorRole, setPastorRole] = useState<string>('Pastor Presidente / Dirigente');
+  const [pastorRole, setPastorRole] = useState<string>('Pastor Dirigente');
 
   // Interactive background-removal workbench state
   const [rawPhotoUrl, setRawPhotoUrl] = useState<string | null>(null);
@@ -63,46 +79,107 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
   const galleryInputRef = useRef<HTMLInputElement | null>(null);
   const processTokenRef = useRef(0);
 
+  const syncCongregationState = (
+    congName: string,
+    loadedSettings: SystemSettings,
+    usersList: UserAccount[]
+  ) => {
+    const resolved = getSignaturesForInstitution(congName, loadedSettings);
+    const pastorInfo = getPastorForInstitution(congName, loadedSettings);
+    const normCong = normalizeInstitutionKey(congName);
+    const normSession = normalizeInstitutionKey(session.institution);
+    const userMatch = usersList.find((u) => u.id === session.id) || null;
+    const congUserMatch =
+      usersList.find(
+        (u) => normalizeInstitutionKey(u.institution) === normCong && u.role !== 'ADMIN'
+      ) || null;
+
+    // Fallback to user's own signature ONLY if it belongs to this same congregation and no explicit entry exists yet
+    const fallbackUserSig =
+      !resolved.hasEntry && normCong === normSession
+        ? userMatch?.signature || ''
+        : !resolved.hasEntry
+        ? congUserMatch?.signature || ''
+        : '';
+
+    setTreasurerSig(resolved.treasurerSignature || fallbackUserSig || '');
+    setPastorSig(resolved.pastorSignature || '');
+
+    setTreasurerName(
+      resolved.treasurerName ||
+        (normCong === normSession ? session.name : congUserMatch?.name) ||
+        (resolved.isSede ? loadedSettings.treasurerName : '') ||
+        'Tesoureiro Local'
+    );
+    setTreasurerRole(
+      resolved.treasurerRole ||
+        (resolved.isSede ? loadedSettings.treasurerRole || 'Tesoureiro Geral' : 'Tesoureiro Local')
+    );
+    setPastorName(resolved.pastorName || pastorInfo.pastorName || 'Pr. Antônio Chaves Crus');
+    setPastorRole(
+      resolved.pastorRole ||
+        pastorInfo.pastorRole ||
+        (resolved.isSede ? 'Pastor Presidente' : 'Pastor Dirigente')
+    );
+  };
+
   useEffect(() => {
-    loadInitialData();
+    setSelectedCongregation(session.institution || 'ADGU SEDE');
+    loadInitialData(session.institution || 'ADGU SEDE');
   }, [session]);
 
-  const loadInitialData = async () => {
+  const loadInitialData = async (initialCong: string) => {
     setLoading(true);
     try {
-      const [loadedSettings, allUsers] = await Promise.all([
+      const [loadedSettings, usersList] = await Promise.all([
         getSettings(),
         getUsers().catch(() => [] as UserAccount[]),
       ]);
       setSettings(loadedSettings);
+      setAllUsers(usersList);
 
-      const userMatch = allUsers.find((u) => u.id === session.id) || null;
+      const userMatch = usersList.find((u) => u.id === session.id) || null;
       setCurrentUser(userMatch);
 
-      const localTreasurer =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem('adgu_treasurer_signature') || ''
-          : '';
-      const localPastor =
-        typeof localStorage !== 'undefined'
-          ? localStorage.getItem('adgu_pastor_signature') || ''
-          : '';
+      // Build deduplicated congregation list (for Admin selector)
+      const byNorm = new Map<string, string>();
+      const registerCong = (name?: string) => {
+        if (!name || !name.trim()) return;
+        const norm = normalizeInstitutionKey(name);
+        if (!byNorm.has(norm)) {
+          byNorm.set(norm, norm === 'ADGU SEDE' ? 'ADGU SEDE' : name.trim());
+        }
+      };
 
-      setTreasurerSig(
-        loadedSettings.treasurerSignature || userMatch?.signature || localTreasurer || ''
-      );
-      setPastorSig(loadedSettings.pastorSignature || localPastor || '');
+      registerCong(session.institution);
+      DEFAULT_CONGREGATIONS.forEach(registerCong);
+      usersList.forEach((u) => registerCong(u.institution));
+      Object.keys(loadedSettings.congregationPastors || {}).forEach(registerCong);
+      Object.keys(loadedSettings.congregationSignatures || {}).forEach(registerCong);
 
-      if (loadedSettings.treasurerName) setTreasurerName(loadedSettings.treasurerName);
-      if (loadedSettings.treasurerRole) setTreasurerRole(loadedSettings.treasurerRole);
-      if (loadedSettings.pastorName || loadedSettings.president) {
-        setPastorName(loadedSettings.pastorName || loadedSettings.president);
-      }
-      if (loadedSettings.pastorRole) setPastorRole(loadedSettings.pastorRole);
+      const congList = Array.from(byNorm.values());
+      setAvailableCongregations(congList);
+
+      const activeNorm = normalizeInstitutionKey(initialCong);
+      const resolvedCongLabel = byNorm.get(activeNorm) || initialCong;
+      setSelectedCongregation(resolvedCongLabel);
+      syncCongregationState(resolvedCongLabel, loadedSettings, usersList);
     } catch (err) {
       console.error('Erro ao carregar assinaturas:', err);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleCongregationChange = (nextCong: string) => {
+    setSelectedCongregation(nextCong);
+    setRawPhotoUrl(null);
+    setProcessedUrl(null);
+    setConfirmRemove(false);
+    setCleanupLevel(48);
+    setInkMode('BLUE');
+    if (settings) {
+      syncCongregationState(nextCong, settings, allUsers);
     }
   };
 
@@ -182,28 +259,29 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
     setSaving(true);
     setErrorMsg(null);
     try {
-      const baseSettings = settings || (await getSettings());
-      const updatedSettings: SystemSettings =
+      const targetCong = isAdmin ? selectedCongregation : session.institution;
+      const patch =
         activeRole === 'TREASURER'
           ? {
-              ...baseSettings,
               treasurerSignature: processedUrl,
-              treasurerName: treasurerName.trim() || baseSettings.treasurerName,
-              treasurerRole: treasurerRole.trim() || baseSettings.treasurerRole,
+              treasurerName: treasurerName.trim() || 'Tesoureiro Local',
+              treasurerRole: treasurerRole.trim() || 'Tesoureiro Local',
             }
           : {
-              ...baseSettings,
               pastorSignature: processedUrl,
-              pastorName: pastorName.trim() || baseSettings.pastorName,
-              pastorRole: pastorRole.trim() || baseSettings.pastorRole,
+              pastorName: pastorName.trim() || 'Pastor Dirigente',
+              pastorRole: pastorRole.trim() || 'Pastor Dirigente',
             };
 
-      await saveSettings(updatedSettings);
+      const updatedSettings = await saveCongregationSignature(targetCong, patch);
       setSettings(updatedSettings);
+
+      const isOwnCongregation =
+        normalizeInstitutionKey(targetCong) === normalizeInstitutionKey(session.institution);
 
       if (activeRole === 'TREASURER') {
         setTreasurerSig(processedUrl);
-        if (currentUser) {
+        if (currentUser && isOwnCongregation) {
           const updatedUser: UserAccount = {
             ...currentUser,
             signature: processedUrl,
@@ -222,8 +300,8 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
       setProcessedUrl(null);
       showSuccess(
         activeRole === 'TREASURER'
-          ? 'Assinatura do tesoureiro salva. Ela já aparece automaticamente nos recibos e relatórios.'
-          : 'Assinatura do pastor salva. Ela já aparece automaticamente nos recibos e relatórios.'
+          ? `Assinatura do tesoureiro salva para ${targetCong}. Ela será usada apenas nos documentos desta congregação.`
+          : `Assinatura do pastor salva para ${targetCong}. Ela será usada apenas nos documentos desta congregação.`
       );
     } catch (err) {
       console.error('Erro ao salvar assinatura:', err);
@@ -237,18 +315,21 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
     setSaving(true);
     setConfirmRemove(false);
     try {
-      const baseSettings = settings || (await getSettings());
-      const updatedSettings: SystemSettings =
+      const targetCong = isAdmin ? selectedCongregation : session.institution;
+      const patch =
         activeRole === 'TREASURER'
-          ? { ...baseSettings, treasurerSignature: '' }
-          : { ...baseSettings, pastorSignature: '' };
+          ? { treasurerSignature: '' }
+          : { pastorSignature: '' };
 
-      await saveSettings(updatedSettings);
+      const updatedSettings = await saveCongregationSignature(targetCong, patch);
       setSettings(updatedSettings);
+
+      const isOwnCongregation =
+        normalizeInstitutionKey(targetCong) === normalizeInstitutionKey(session.institution);
 
       if (activeRole === 'TREASURER') {
         setTreasurerSig('');
-        if (currentUser) {
+        if (currentUser && isOwnCongregation) {
           const updatedUser: UserAccount = { ...currentUser, signature: '' };
           setCurrentUser(updatedUser);
           try {
@@ -259,7 +340,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
         setPastorSig('');
       }
 
-      showSuccess('Assinatura removida com sucesso.');
+      showSuccess(`Assinatura removida de ${targetCong}.`);
     } catch {
       showError('Erro ao remover a assinatura.');
     } finally {
@@ -267,6 +348,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
     }
   };
 
+  const activeCongregationLabel = isAdmin ? selectedCongregation : session.institution;
   const activeSavedSig = activeRole === 'TREASURER' ? treasurerSig : pastorSig;
   const activeDisplayName = activeRole === 'TREASURER' ? treasurerName : pastorName;
   const activeDisplayRole = activeRole === 'TREASURER' ? treasurerRole : pastorRole;
@@ -297,7 +379,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
             Cadastrar Assinatura
           </h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            Envie uma foto da assinatura no papel branco. O fundo é removido automaticamente para assinar recibos e relatórios.
+            Cada congregação cadastra e usa a sua própria assinatura nos recibos e relatórios. O fundo da foto é removido automaticamente.
           </p>
         </div>
 
@@ -331,6 +413,48 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
         </div>
       </div>
 
+      {/* Congregation Scope Banner / Selector */}
+      <div className="bg-white rounded-2xl border border-slate-200 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-10 h-10 rounded-xl bg-blue-50 text-[#1d4ed8] flex items-center justify-center shrink-0">
+            <Building2 size={18} />
+          </div>
+          <div className="min-w-0">
+            <span className="text-[11px] font-bold uppercase tracking-wider text-slate-400 block">
+              {isAdmin ? 'Congregação selecionada' : 'Sua Congregação'}
+            </span>
+            <p className="text-sm font-black text-slate-900 truncate">
+              {activeCongregationLabel}
+            </p>
+          </div>
+        </div>
+
+        {isAdmin ? (
+          <div className="w-full sm:w-72">
+            <select
+              value={selectedCongregation}
+              onChange={(e) => handleCongregationChange(e.target.value)}
+              aria-label="Selecionar congregação"
+              className="w-full min-h-[44px] px-3.5 py-2 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#1d4ed8] text-xs sm:text-sm font-bold text-slate-800 outline-none"
+            >
+              {availableCongregations.map((cong) => {
+                const info = settings ? getSignaturesForInstitution(cong, settings) : null;
+                const hasAny = !!(info?.treasurerSignature || info?.pastorSignature);
+                return (
+                  <option key={cong} value={cong}>
+                    {cong} {hasAny ? '✓' : ''}
+                  </option>
+                );
+              })}
+            </select>
+          </div>
+        ) : (
+          <span className="text-xs font-semibold text-slate-500">
+            Assinatura exclusiva desta congregação
+          </span>
+        )}
+      </div>
+
       {/* Feedback Alerts */}
       {successMsg && (
         <div className="p-3.5 bg-emerald-50 border border-emerald-200 text-emerald-800 rounded-xl flex items-center gap-2.5">
@@ -356,7 +480,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
           <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-3 border-b border-slate-100">
             <div>
               <h2 className="text-base font-bold text-slate-900">
-                Ajustar assinatura ({activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'})
+                Ajustar assinatura — {activeCongregationLabel} ({activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'})
               </h2>
               <p className="text-xs text-slate-500">
                 Confira o resultado sem fundo. Se sobrar sombra do papel, aumente a limpeza abaixo.
@@ -477,10 +601,44 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
             </div>
           </div>
 
+          {/* Nome e cargo que aparecerão abaixo da assinatura desta congregação */}
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 pt-2 border-t border-slate-100">
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1">
+                Nome na assinatura ({activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'})
+              </label>
+              <input
+                type="text"
+                value={activeRole === 'TREASURER' ? treasurerName : pastorName}
+                onChange={(e) =>
+                  activeRole === 'TREASURER'
+                    ? setTreasurerName(e.target.value)
+                    : setPastorName(e.target.value)
+                }
+                placeholder={activeRole === 'TREASURER' ? 'Nome do Tesoureiro' : 'Nome do Pastor Dirigente'}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#1d4ed8] text-xs sm:text-sm font-semibold text-slate-800 outline-none"
+              />
+            </div>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1">Cargo</label>
+              <input
+                type="text"
+                value={activeRole === 'TREASURER' ? treasurerRole : pastorRole}
+                onChange={(e) =>
+                  activeRole === 'TREASURER'
+                    ? setTreasurerRole(e.target.value)
+                    : setPastorRole(e.target.value)
+                }
+                placeholder={activeRole === 'TREASURER' ? 'Tesoureiro Local' : 'Pastor Dirigente'}
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white focus:border-[#1d4ed8] text-xs sm:text-sm font-semibold text-slate-800 outline-none"
+              />
+            </div>
+          </div>
+
           {/* Prévia Real no Documento */}
           <div className="pt-2 border-t border-slate-100 space-y-2">
             <span className="text-xs font-semibold text-slate-500 block">
-              Como ficará nos recibos e relatórios
+              Como ficará nos recibos e relatórios de {activeCongregationLabel}
             </span>
             <div className="rounded-xl border border-slate-200 bg-white py-5 px-4 flex flex-col items-center justify-center">
               <div className="h-16 w-full max-w-[260px] flex items-end justify-center pb-1">
@@ -545,10 +703,10 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
               <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                 <div>
                   <h2 className="text-base font-bold text-slate-900">
-                    Assinatura cadastrada ({activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'})
+                    Assinatura cadastrada — {activeCongregationLabel} ({activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'})
                   </h2>
                   <p className="text-xs text-slate-500 mt-0.5">
-                    Aplicada automaticamente em recibos (foto, PDF e impressão) e relatórios financeiros.
+                    Aplicada automaticamente apenas nos recibos e relatórios de {activeCongregationLabel}.
                   </p>
                 </div>
               </div>
@@ -621,7 +779,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
               </div>
             </div>
           ) : (
-            /* Nenhuma assinatura cadastrada ainda */
+            /* Nenhuma assinatura cadastrada ainda para esta congregação */
             <div className="py-6 sm:py-10 text-center space-y-5">
               <div className="w-14 h-14 mx-auto rounded-2xl bg-blue-50 text-[#1d4ed8] flex items-center justify-center">
                 <PenTool size={26} />
@@ -632,7 +790,7 @@ export const SignatureManager: React.FC<SignatureManagerProps> = ({ session }) =
                   Cadastrar assinatura do {activeRole === 'TREASURER' ? 'Tesoureiro' : 'Pastor / Dirigente'}
                 </h2>
                 <p className="text-xs sm:text-sm text-slate-500">
-                  Assine em uma folha branca com caneta azul ou preta e tire uma foto. O sistema remove o papel e deixa apenas o traço da assinatura.
+                  Nenhuma assinatura cadastrada ainda para <strong>{activeCongregationLabel}</strong>. Assine em uma folha branca e tire uma foto — o fundo é removido automaticamente.
                 </p>
               </div>
 

@@ -7,6 +7,16 @@ export interface CongregationPastor {
   pastorRole?: string;
 }
 
+export interface CongregationSignatureSetting {
+  treasurerSignature?: string;
+  pastorSignature?: string;
+  treasurerName?: string;
+  treasurerRole?: string;
+  pastorName?: string;
+  pastorRole?: string;
+  updatedAt?: string;
+}
+
 export interface SystemSettings {
   institutionName?: string;
   cnpj?: string;
@@ -22,6 +32,7 @@ export interface SystemSettings {
   pastorSignature?: string;
   president?: string;
   congregationPastors?: Record<string, CongregationPastor>;
+  congregationSignatures?: Record<string, CongregationSignatureSetting>;
   [key: string]: any;
 }
 
@@ -37,16 +48,162 @@ export const DEFAULT_CONGREGATIONS = [
   'UMEC'
 ];
 
+export function normalizeInstitutionKey(institutionName?: string | null): string {
+  const clean = (institutionName || '')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toUpperCase()
+    .replace(/\s+/g, ' ')
+    .trim();
+
+  if (!clean) return 'ADGU SEDE';
+  if (
+    clean === 'SEDE' ||
+    clean === 'ADGU SEDE' ||
+    clean === 'SEDE ADMINISTRATIVA' ||
+    clean === 'TEMPLO SEDE' ||
+    clean === 'IGREJA SEDE' ||
+    clean === 'ASSEMBLEIA DE DEUS GERACAO UNIDA'
+  ) {
+    return 'ADGU SEDE';
+  }
+  return clean;
+}
+
+function stripCongregationPrefix(normKey: string): string {
+  return normKey
+    .replace(/^(ADGU|CONGREGACAO|IGREJA)\s+/, '')
+    .trim();
+}
+
+export interface ResolvedInstitutionSignatures {
+  key: string;
+  isSede: boolean;
+  hasEntry: boolean;
+  treasurerSignature: string;
+  pastorSignature: string;
+  treasurerName?: string;
+  treasurerRole?: string;
+  pastorName?: string;
+  pastorRole?: string;
+}
+
+function readLocalCongregationSignatures(): Record<string, CongregationSignatureSetting> {
+  if (typeof localStorage === 'undefined') return {};
+  try {
+    const raw = localStorage.getItem('adgu_congregation_signatures');
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+}
+
+export function getSignaturesForInstitution(
+  institutionName?: string | null,
+  settings?: Partial<SystemSettings> | null
+): ResolvedInstitutionSignatures {
+  const normKey = normalizeInstitutionKey(institutionName);
+  const isSede = normKey === 'ADGU SEDE';
+
+  // Combine settings map with localStorage cache (settings takes precedence for matching keys)
+  const localMap = readLocalCongregationSignatures();
+  const settingsMap = settings?.congregationSignatures || {};
+  const combinedEntries: [string, CongregationSignatureSetting][] = [
+    ...Object.entries(settingsMap),
+    ...Object.entries(localMap),
+  ];
+
+  // 1. Exact canonical match
+  let matched: CongregationSignatureSetting | null = null;
+  for (const [k, val] of combinedEntries) {
+    if (!val) continue;
+    if (normalizeInstitutionKey(k) === normKey) {
+      matched = val;
+      break;
+    }
+  }
+
+  // 2. Prefix-stripped match (e.g., "Mucunã" <-> "ADGU MUCUNA")
+  if (!matched) {
+    const targetStripped = stripCongregationPrefix(normKey);
+    if (targetStripped.length >= 3) {
+      for (const [k, val] of combinedEntries) {
+        if (!val) continue;
+        const kStripped = stripCongregationPrefix(normalizeInstitutionKey(k));
+        if (kStripped === targetStripped) {
+          matched = val;
+          break;
+        }
+      }
+    }
+  }
+
+  if (matched) {
+    return {
+      key: normKey,
+      isSede,
+      hasEntry: true,
+      treasurerSignature: matched.treasurerSignature || '',
+      pastorSignature: matched.pastorSignature || '',
+      treasurerName: matched.treasurerName,
+      treasurerRole: matched.treasurerRole,
+      pastorName: matched.pastorName,
+      pastorRole: matched.pastorRole,
+    };
+  }
+
+  // Legacy fallback ONLY for Sede so existing Sede signatures remain intact.
+  // Non-Sede congregations NEVER inherit Sede's signature.
+  if (isSede) {
+    const legacyTreasurer =
+      settings?.treasurerSignature ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') || '' : '');
+    const legacyPastor =
+      settings?.pastorSignature ||
+      (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') || '' : '');
+
+    return {
+      key: normKey,
+      isSede: true,
+      hasEntry: false,
+      treasurerSignature: legacyTreasurer,
+      pastorSignature: legacyPastor,
+      treasurerName: settings?.treasurerName,
+      treasurerRole: settings?.treasurerRole,
+      pastorName: settings?.pastorName || settings?.president,
+      pastorRole: settings?.pastorRole,
+    };
+  }
+
+  return {
+    key: normKey,
+    isSede: false,
+    hasEntry: false,
+    treasurerSignature: '',
+    pastorSignature: '',
+  };
+}
+
 export function getPastorForInstitution(
   institutionName: string,
   settings?: Partial<SystemSettings> | null
 ): { pastorName: string; pastorRole: string } {
-  const norm = (institutionName || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  const norm = normalizeInstitutionKey(institutionName);
+  const sigInfo = getSignaturesForInstitution(institutionName, settings);
+  if (sigInfo.hasEntry && sigInfo.pastorName?.trim()) {
+    return {
+      pastorName: sigInfo.pastorName.trim(),
+      pastorRole: sigInfo.pastorRole?.trim() || (sigInfo.isSede ? 'Pastor Presidente' : 'Pastor Dirigente'),
+    };
+  }
+
   const pastorsMap = settings?.congregationPastors || {};
 
   // Exact or normalized match
   for (const [key, val] of Object.entries(pastorsMap)) {
-    const kNorm = (key || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const kNorm = normalizeInstitutionKey(key);
     if (kNorm === norm && val?.pastorName) {
       return {
         pastorName: val.pastorName.trim(),
@@ -57,7 +214,7 @@ export function getPastorForInstitution(
 
   // Partial match
   for (const [key, val] of Object.entries(pastorsMap)) {
-    const kNorm = (key || '').trim().toUpperCase().replace(/\s+/g, ' ');
+    const kNorm = normalizeInstitutionKey(key);
     if ((norm.includes(kNorm) || kNorm.includes(norm)) && val?.pastorName) {
       return {
         pastorName: val.pastorName.trim(),
@@ -1569,9 +1726,10 @@ export const buildConsolidatedReportPDF = (
     doc.setDrawColor(148, 163, 184);
     doc.setLineWidth(0.25);
 
-    const tName = settings?.treasurerName || 'TESOUREIRO RESPONSÁVEL';
-    const tRole = settings?.treasurerRole || 'Tesouraria Geral';
-    const treasurerSig = settings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const sedeSigs = getSignaturesForInstitution('ADGU SEDE', settings);
+    const tName = sedeSigs.treasurerName || settings?.treasurerName || 'TESOUREIRO RESPONSÁVEL';
+    const tRole = sedeSigs.treasurerRole || settings?.treasurerRole || 'Tesouraria Geral';
+    const treasurerSig = sedeSigs.treasurerSignature || null;
     if (treasurerSig) {
       try {
         const box = calcContainedSignatureBox(treasurerSig, leftMargin + 15, signatureY - 15, 50, 14);
@@ -1590,9 +1748,9 @@ export const buildConsolidatedReportPDF = (
     doc.setTextColor(100, 116, 139);
     doc.text(tRole, leftMargin + 40, signatureY + 7.8, { align: 'center' });
 
-    const pName = data.president || 'PR. ANTÔNIO CHAVES CRUS';
-    const pRole = settings?.pastorRole || 'Pastor Presidente';
-    const pastorSig = settings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const pName = sedeSigs.pastorName || data.president || 'PR. ANTÔNIO CHAVES CRUS';
+    const pRole = sedeSigs.pastorRole || settings?.pastorRole || 'Pastor Presidente';
+    const pastorSig = sedeSigs.pastorSignature || null;
     if (pastorSig) {
       try {
         const box = calcContainedSignatureBox(pastorSig, pageWidth - rightMargin - 65, signatureY - 15, 50, 14);
@@ -1801,23 +1959,6 @@ export const buildNormalReportPDF = (
     report.currentBalance < 0 ? [185, 28, 28] : [29, 78, 216]
   );
 
-  if ((report.cashBalance || 0) > 0 || (report.pixBalance || 0) > 0) {
-    const cashVal = report.cashBalance || 0;
-    const pixVal = report.pixBalance || 0;
-    const entryText =
-      cashVal > 0 && pixVal > 0
-        ? `Dinheiro: ${formatBRL(cashVal)} | PIX: ${formatBRL(pixVal)}`
-        : pixVal > 0
-        ? `PIX (${formatBRL(pixVal)})`
-        : `Dinheiro (${formatBRL(cashVal)})`;
-    drawDottedRow(
-      'FORMA DE ENTRADA',
-      entryText,
-      false,
-      [71, 85, 105]
-    );
-  }
-
   // Signature Block
   const signatureY = Math.min(pageHeight - 20, Math.max(y + 14, pageHeight - 26));
   if (y + 18 <= pageHeight - 8) {
@@ -1829,9 +1970,10 @@ export const buildNormalReportPDF = (
     doc.setTextColor(100, 116, 139);
     doc.text(`Data de Fechamento do Relatório Semanal: ${dateFormatted}`, pageWidth / 2, signatureY - 3, { align: 'center' });
 
-    const tName = report.reporterName || settings?.treasurerName || 'TESOUREIRO RESPONSÁVEL';
-    const tRole = settings?.treasurerRole || 'Tesoureiro Local';
-    const treasurerSig = settings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const congSigs = getSignaturesForInstitution(report.institutionName, settings);
+    const tName = report.reporterName || congSigs.treasurerName || settings?.treasurerName || 'TESOUREIRO RESPONSÁVEL';
+    const tRole = congSigs.treasurerRole || settings?.treasurerRole || 'Tesoureiro Local';
+    const treasurerSig = congSigs.treasurerSignature || null;
     if (treasurerSig) {
       try {
         const box = calcContainedSignatureBox(treasurerSig, leftMargin + 15, signatureY - 15, 50, 14);
@@ -1853,7 +1995,7 @@ export const buildNormalReportPDF = (
     const pastorInfo = getPastorForInstitution(report.institutionName, settings);
     const pName = pastorInfo.pastorName;
     const pRole = pastorInfo.pastorRole;
-    const pastorSig = settings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const pastorSig = congSigs.pastorSignature || null;
     if (pastorSig) {
       try {
         const box = calcContainedSignatureBox(pastorSig, pageWidth - rightMargin - 65, signatureY - 15, 50, 14);

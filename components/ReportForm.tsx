@@ -144,16 +144,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [previousBalance, setPreviousBalance] = useState(initialData?.previousBalance || 0);
-  const [entryMethod, setEntryMethod] = useState<'PIX' | 'DINHEIRO' | 'AMBOS'>(() => {
-    const c = Number(initialData?.cashBalance) || 0;
-    const p = Number(initialData?.pixBalance) || 0;
-    if (c > 0 && p > 0) return 'AMBOS';
-    if (p > 0) return 'PIX';
-    if (c > 0) return 'DINHEIRO';
-    return 'PIX';
-  });
-  const [cashBalance, setCashBalance] = useState(initialData?.cashBalance || 0);
-  const [pixBalance, setPixBalance] = useState(initialData?.pixBalance || 0);
+  const cashBalance = initialData?.cashBalance || 0;
+  const pixBalance = initialData?.pixBalance || 0;
   const [churchSettings, setChurchSettings] = useState<any>(null);
   const [dateInput, setDateInput] = useState(date.split('-').reverse().join('/'));
   const fileInputRef = useRef<HTMLInputElement>(null);
@@ -331,11 +323,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const saldoGU = revenueNetAvailable - totalFixedExpenses;
   const currentBalance = previousBalance + saldoGU;
 
-  const effectiveCashBalance =
-    entryMethod === 'DINHEIRO' ? totalRevenue : entryMethod === 'PIX' ? 0 : Number(cashBalance) || 0;
-  const effectivePixBalance =
-    entryMethod === 'PIX' ? totalRevenue : entryMethod === 'DINHEIRO' ? 0 : Number(pixBalance) || 0;
-
   const getReportPDFData = (): OfficialReportPDFData => {
     const unitName = initialData?.institutionName || session.institution;
     const reporter = initialData?.reporterName || session.name;
@@ -368,8 +355,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       previousBalance,
       saldoGU,
       currentBalance,
-      cashBalance: effectiveCashBalance,
-      pixBalance: effectivePixBalance,
+      cashBalance,
+      pixBalance,
       isCamposBelos: noDiscount,
       noDiscount,
     };
@@ -544,8 +531,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       saldoGU,
       currentBalance,
       previousBalance,
-      cashBalance: effectiveCashBalance,
-      pixBalance: effectivePixBalance,
+      cashBalance,
+      pixBalance,
       attachments,
       createdAt: initialData?.createdAt || new Date().toISOString(),
       noDiscount,
@@ -1068,102 +1055,6 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   )}
                 </div>
               </div>
-            </div>
-
-            {/* Forma de Entrada: PIX ou Dinheiro */}
-            <div className="pt-5 border-t border-slate-100 space-y-4">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider">
-                    Forma de Entrada (PIX ou Dinheiro)
-                  </h4>
-                  <p className="text-xs text-slate-500 mt-0.5">
-                    Informe como as entradas deste relatório foram recebidas.
-                  </p>
-                </div>
-                {totalRevenue > 0 && (
-                  <span className="text-xs font-bold text-slate-600 tabular-nums">
-                    Total de entradas: <strong className="text-[#1d4ed8]">{formatBRL(totalRevenue)}</strong>
-                  </span>
-                )}
-              </div>
-
-              <div className="grid grid-cols-3 gap-2.5">
-                {(
-                  [
-                    { id: 'PIX', label: 'PIX' },
-                    { id: 'DINHEIRO', label: 'Dinheiro' },
-                    { id: 'AMBOS', label: 'PIX e Dinheiro' },
-                  ] as const
-                ).map((opt) => (
-                  <button
-                    key={opt.id}
-                    type="button"
-                    disabled={readOnly}
-                    onClick={() => {
-                      setEntryMethod(opt.id);
-                      if (opt.id === 'AMBOS' && cashBalance === 0 && pixBalance === 0 && totalRevenue > 0) {
-                        setPixBalance(totalRevenue);
-                        setCashBalance(0);
-                      }
-                    }}
-                    className={`min-h-[48px] px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold transition-all ${
-                      entryMethod === opt.id
-                        ? 'bg-[#1d4ed8] text-white border-[#1d4ed8] shadow-sm'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-blue-300'
-                    } disabled:opacity-60`}
-                  >
-                    {opt.label}
-                  </button>
-                ))}
-              </div>
-
-              {entryMethod === 'AMBOS' && (
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
-                  <div>
-                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider ml-1 mb-1 block">
-                      Valor no PIX (R$)
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      disabled={readOnly}
-                      value={pixBalance || ''}
-                      onChange={(e) => {
-                        const val = Number(e.target.value) || 0;
-                        setPixBalance(val);
-                        if (totalRevenue > 0 && val <= totalRevenue) {
-                          setCashBalance(Math.round((totalRevenue - val) * 100) / 100);
-                        }
-                      }}
-                      className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
-                      placeholder="0,00"
-                    />
-                  </div>
-                  <div>
-                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider ml-1 mb-1 block">
-                      Valor em Dinheiro (R$)
-                    </label>
-                    <input
-                      type="number"
-                      inputMode="decimal"
-                      step="0.01"
-                      disabled={readOnly}
-                      value={cashBalance || ''}
-                      onChange={(e) => {
-                        const val = Number(e.target.value) || 0;
-                        setCashBalance(val);
-                        if (totalRevenue > 0 && val <= totalRevenue) {
-                          setPixBalance(Math.round((totalRevenue - val) * 100) / 100);
-                        }
-                      }}
-                      className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
-                      placeholder="0,00"
-                    />
-                  </div>
-                </div>
-              )}
             </div>
           </div>
         )}

@@ -1,6 +1,13 @@
 import { FinancialReport, UserAccount, DailyTransaction, ReceiptRecord } from '../types';
 import { sql } from './neonClient';
 
+import {
+  CongregationSignatureSetting,
+  normalizeInstitutionKey,
+} from './reportPdfService';
+
+export type { CongregationSignatureSetting };
+
 export interface CongregationPastorSetting {
   pastorName: string;
   pastorRole?: string;
@@ -16,13 +23,14 @@ export interface SystemSettings {
   treasurerName?: string;
   treasurerRole?: string;
   treasurerCpf?: string;
-  treasurerSignature?: string; // Base64 transparent PNG
+  treasurerSignature?: string; // Base64 transparent PNG (Sede fallback)
   pastorName?: string;
   pastorRole?: string;
   pastorCpf?: string;
-  pastorSignature?: string; // Base64 transparent PNG
+  pastorSignature?: string; // Base64 transparent PNG (Sede fallback)
   closingDay: number;
   congregationPastors?: Record<string, CongregationPastorSetting>;
+  congregationSignatures?: Record<string, CongregationSignatureSetting>;
 }
 
 const notifyUpdate = (event: string) => {
@@ -639,18 +647,47 @@ export const deleteUser = async (id: string) => {
   notifyUpdate('users-updated');
 };
 
+const CONGREGATION_SIGS_KEY = 'adgu_congregation_signatures';
+
+const readLocalCongregationSigs = (): Record<string, CongregationSignatureSetting> => {
+  try {
+    const raw = localStorage.getItem(CONGREGATION_SIGS_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === 'object') return parsed;
+    }
+  } catch {}
+  return {};
+};
+
+const writeLocalCongregationSigs = (map: Record<string, CongregationSignatureSetting>) => {
+  try {
+    localStorage.setItem(CONGREGATION_SIGS_KEY, JSON.stringify(map));
+  } catch (e) {
+    console.warn('Could not persist adgu_congregation_signatures locally:', e);
+  }
+};
+
 // ---------------- SETTINGS ----------------
 export const getSettings = async (): Promise<SystemSettings> => {
+  const localCongSigs = readLocalCongregationSigs();
+
   try {
     const apiRes = await apiFetch<SystemSettings>('/api/settings');
     if (apiRes && apiRes.institutionName) {
+      const mergedCongSigs: Record<string, CongregationSignatureSetting> = {
+        ...localCongSigs,
+        ...(apiRes.congregationSignatures || {}),
+      };
       const merged: SystemSettings = {
         ...apiRes,
         treasurerSignature: apiRes.treasurerSignature || localStorage.getItem('adgu_treasurer_signature') || '',
         pastorSignature: apiRes.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '',
+        congregationSignatures: mergedCongSigs,
       };
       try {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));
+        writeLocalCongregationSigs(mergedCongSigs);
       } catch {}
       return merged;
     }
@@ -661,6 +698,10 @@ export const getSettings = async (): Promise<SystemSettings> => {
     const rows = await sql`SELECT * FROM settings WHERE id = 1`;
     if (rows && rows.length > 0) {
       const r = rows[0];
+      const mergedCongSigs: Record<string, CongregationSignatureSetting> = {
+        ...localCongSigs,
+        ...(r.congregationsignatures || {}),
+      };
       const sData: SystemSettings = {
         institutionName: r.institutionname || 'Assembleia de Deus Geração Unida',
         cnpj: r.cnpj || '49.386.673/0001-10',
@@ -677,10 +718,12 @@ export const getSettings = async (): Promise<SystemSettings> => {
         pastorSignature: r.pastorsignature || localStorage.getItem('adgu_pastor_signature') || '',
         closingDay: Number(r.closingday) || 1,
         logo: r.logo || '',
-        congregationPastors: r.congregationpastors || {}
+        congregationPastors: r.congregationpastors || {},
+        congregationSignatures: mergedCongSigs,
       };
       try {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(sData));
+        writeLocalCongregationSigs(mergedCongSigs);
         if (sData.treasurerSignature) {
           localStorage.setItem('adgu_treasurer_signature', sData.treasurerSignature);
         }
@@ -698,6 +741,10 @@ export const getSettings = async (): Promise<SystemSettings> => {
       const parsed = JSON.parse(data);
       const cachedSig = parsed.treasurerSignature || localStorage.getItem('adgu_treasurer_signature') || '';
       const cachedPastorSig = parsed.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '';
+      const mergedCongSigs: Record<string, CongregationSignatureSetting> = {
+        ...(parsed.congregationSignatures || {}),
+        ...localCongSigs,
+      };
       return {
         institutionName: 'Assembleia de Deus Geração Unida',
         cnpj: '49.386.673/0001-10',
@@ -714,7 +761,8 @@ export const getSettings = async (): Promise<SystemSettings> => {
         congregationPastors: {},
         ...parsed,
         treasurerSignature: cachedSig,
-        pastorSignature: cachedPastorSig
+        pastorSignature: cachedPastorSig,
+        congregationSignatures: mergedCongSigs,
       };
     }
   } catch {}
@@ -736,16 +784,26 @@ export const getSettings = async (): Promise<SystemSettings> => {
     pastorCpf: '',
     pastorSignature: defaultPastorSig,
     closingDay: 1,
-    congregationPastors: {}
+    congregationPastors: {},
+    congregationSignatures: localCongSigs,
   };
 };
 
 export const saveSettings = async (settings: SystemSettings) => {
+  const mergedCongSigs: Record<string, CongregationSignatureSetting> = {
+    ...readLocalCongregationSigs(),
+    ...(settings.congregationSignatures || {}),
+  };
+  const payload: SystemSettings = {
+    ...settings,
+    congregationSignatures: mergedCongSigs,
+  };
+
   let savedRemotely = false;
   try {
     await apiFetch('/api/settings', {
       method: 'POST',
-      body: JSON.stringify(settings)
+      body: JSON.stringify(payload)
     });
     savedRemotely = true;
   } catch (err) {}
@@ -753,8 +811,8 @@ export const saveSettings = async (settings: SystemSettings) => {
   if (!savedRemotely) {
     try {
       await sql`
-        INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, treasurersignature, pastorname, pastorrole, closingday, logo, congregationpastors)
-        VALUES (1, ${settings.institutionName}, ${settings.cnpj}, ${settings.address}, ${settings.email}, ${settings.president}, ${settings.treasurerName || ''}, ${settings.treasurerRole || ''}, ${settings.treasurerSignature || ''}, ${settings.pastorName || ''}, ${settings.pastorRole || ''}, ${settings.closingDay || 1}, ${settings.logo || ''}, ${JSON.stringify(settings.congregationPastors || {})})
+        INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, treasurersignature, pastorname, pastorrole, pastorsignature, closingday, logo, congregationpastors, congregationsignatures)
+        VALUES (1, ${payload.institutionName}, ${payload.cnpj}, ${payload.address}, ${payload.email}, ${payload.president}, ${payload.treasurerName || ''}, ${payload.treasurerRole || ''}, ${payload.treasurerSignature || ''}, ${payload.pastorName || ''}, ${payload.pastorRole || ''}, ${payload.pastorSignature || ''}, ${payload.closingDay || 1}, ${payload.logo || ''}, ${JSON.stringify(payload.congregationPastors || {})}, ${JSON.stringify(mergedCongSigs)})
         ON CONFLICT (id) DO UPDATE SET
           institutionname = EXCLUDED.institutionname,
           cnpj = EXCLUDED.cnpj,
@@ -766,9 +824,11 @@ export const saveSettings = async (settings: SystemSettings) => {
           treasurersignature = EXCLUDED.treasurersignature,
           pastorname = EXCLUDED.pastorname,
           pastorrole = EXCLUDED.pastorrole,
+          pastorsignature = EXCLUDED.pastorsignature,
           closingday = EXCLUDED.closingday,
           logo = EXCLUDED.logo,
-          congregationpastors = EXCLUDED.congregationpastors
+          congregationpastors = EXCLUDED.congregationpastors,
+          congregationsignatures = EXCLUDED.congregationsignatures
       `;
     } catch (directErr) {
       console.warn("Direct Neon saveSettings error:", directErr);
@@ -776,14 +836,15 @@ export const saveSettings = async (settings: SystemSettings) => {
   }
 
   try {
-    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
-    if (settings.treasurerSignature) {
-      localStorage.setItem('adgu_treasurer_signature', settings.treasurerSignature);
+    writeLocalCongregationSigs(mergedCongSigs);
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(payload));
+    if (payload.treasurerSignature) {
+      localStorage.setItem('adgu_treasurer_signature', payload.treasurerSignature);
     } else {
       localStorage.removeItem('adgu_treasurer_signature');
     }
-    if (settings.pastorSignature) {
-      localStorage.setItem('adgu_pastor_signature', settings.pastorSignature);
+    if (payload.pastorSignature) {
+      localStorage.setItem('adgu_pastor_signature', payload.pastorSignature);
     } else {
       localStorage.removeItem('adgu_pastor_signature');
     }
@@ -792,6 +853,98 @@ export const saveSettings = async (settings: SystemSettings) => {
     console.error("Erro ao salvar configurações:", e);
     throw e;
   }
+};
+
+/**
+ * Salva/atualiza a assinatura exclusiva de uma congregação específica sem sobrescrever outras congregações.
+ */
+export const saveCongregationSignature = async (
+  institutionName: string,
+  patch: Partial<CongregationSignatureSetting>
+): Promise<SystemSettings> => {
+  const key = normalizeInstitutionKey(institutionName);
+  const currentSettings = await getSettings();
+  const existingMap: Record<string, CongregationSignatureSetting> = {
+    ...readLocalCongregationSigs(),
+    ...(currentSettings.congregationSignatures || {}),
+  };
+
+  const updatedEntry: CongregationSignatureSetting = {
+    ...(existingMap[key] || {}),
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  let nextMap: Record<string, CongregationSignatureSetting> = {
+    ...existingMap,
+    [key]: updatedEntry,
+  };
+
+  let savedRemotely = false;
+  try {
+    const res = await apiFetch<{ success: boolean; congregationSignatures?: Record<string, CongregationSignatureSetting> }>(
+      '/api/settings/congregation-signature',
+      {
+        method: 'POST',
+        body: JSON.stringify({ congregationKey: key, patch }),
+      }
+    );
+    if (res?.congregationSignatures) {
+      nextMap = { ...nextMap, ...res.congregationSignatures };
+    }
+    savedRemotely = true;
+  } catch (err) {
+    console.warn('Fallback saving congregation signature locally/direct:', err);
+  }
+
+  const nextSettings: SystemSettings = {
+    ...currentSettings,
+    congregationSignatures: nextMap,
+    ...(key === 'ADGU SEDE'
+      ? {
+          treasurerSignature:
+            'treasurerSignature' in patch ? (patch.treasurerSignature || '') : currentSettings.treasurerSignature,
+          pastorSignature:
+            'pastorSignature' in patch ? (patch.pastorSignature || '') : currentSettings.pastorSignature,
+          treasurerName: patch.treasurerName || currentSettings.treasurerName,
+          treasurerRole: patch.treasurerRole || currentSettings.treasurerRole,
+          pastorName: patch.pastorName || currentSettings.pastorName,
+          pastorRole: patch.pastorRole || currentSettings.pastorRole,
+        }
+      : {}),
+  };
+
+  if (!savedRemotely) {
+    try {
+      await sql`
+        INSERT INTO settings (id, congregationsignatures)
+        VALUES (1, ${JSON.stringify(nextMap)})
+        ON CONFLICT (id) DO UPDATE SET
+          congregationsignatures = EXCLUDED.congregationsignatures
+      `;
+    } catch {}
+  }
+
+  writeLocalCongregationSigs(nextMap);
+  try {
+    localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(nextSettings));
+    if (key === 'ADGU SEDE') {
+      if (nextSettings.treasurerSignature) {
+        localStorage.setItem('adgu_treasurer_signature', nextSettings.treasurerSignature);
+      } else if ('treasurerSignature' in patch) {
+        localStorage.removeItem('adgu_treasurer_signature');
+      }
+      if (nextSettings.pastorSignature) {
+        localStorage.setItem('adgu_pastor_signature', nextSettings.pastorSignature);
+      } else if ('pastorSignature' in patch) {
+        localStorage.removeItem('adgu_pastor_signature');
+      }
+    }
+  } catch (e) {
+    console.warn('Local cache write warning while saving congregation signature:', e);
+  }
+
+  notifyUpdate('settings-updated');
+  return nextSettings;
 };
 
 // ---------------- REPORTS ----------------

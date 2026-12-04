@@ -44,12 +44,6 @@ export function validateFinancialReport(report: FinancialReport): ReportValidati
     issues.push('Comprovantes de despesa não anexados');
   }
 
-  // 5. Check if cash and PIX balances are both exactly 0, while there is total revenue
-  // This indicates that the final breakdown step was likely skipped or left blank
-  if ((report.totalRevenue || 0) > 0 && (report.cashBalance || 0) === 0 && (report.pixBalance || 0) === 0) {
-    issues.push('Detalhamento de saldos (Caixa/PIX) não preenchido');
-  }
-
   return {
     isPending: issues.length > 0,
     issues

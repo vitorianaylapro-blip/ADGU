@@ -9,6 +9,7 @@ import {
   SystemSettings,
   isReportExemptFromDiscount,
   getPastorForInstitution,
+  getSignaturesForInstitution,
 } from '../services/reportPdfService';
 import { Logo } from './Logo';
 
@@ -86,11 +87,15 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
     '49.386.673/0001-10';
 
   const targetInstitution = ('institutionName' in report ? (report as any).institutionName : '') || '';
-  const pastorInfo = getPastorForInstitution(targetInstitution || institutionTitle, settings);
+  const sigScopeInstitution = isConsolidated ? 'ADGU SEDE' : targetInstitution || institutionTitle;
+  const congSigs = getSignaturesForInstitution(sigScopeInstitution, settings);
+
+  const pastorInfo = getPastorForInstitution(sigScopeInstitution, settings);
   const pastorNameDisplay = pastorInfo.pastorName;
   const pastorRoleDisplay = pastorInfo.pastorRole;
 
   const president =
+    congSigs.pastorName ||
     settings?.president ||
     settings?.pastorName ||
     ('president' in report ? (report as any).president : '') ||
@@ -98,12 +103,13 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
 
   const treasurerName =
     ('reporterName' in report ? (report as any).reporterName : '') ||
+    congSigs.treasurerName ||
     settings?.treasurerName ||
     'TESOUREIRO RESPONSÁVEL';
-  const treasurerRole = settings?.treasurerRole || 'Tesoureiro Local';
-  const pastorRole = settings?.pastorRole || 'Pastor Presidente';
-  const treasurerSig = settings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : '') || '';
-  const pastorSig = settings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : '') || '';
+  const treasurerRole = congSigs.treasurerRole || settings?.treasurerRole || 'Tesoureiro Local';
+  const pastorRole = congSigs.pastorRole || settings?.pastorRole || 'Pastor Presidente';
+  const treasurerSig = congSigs.treasurerSignature || '';
+  const pastorSig = congSigs.pastorSignature || '';
 
   // -------------------------------------------------------------
   // MODO 1: RELATÓRIO GERAL CONSOLIDADO (EXCLUSIVO DO ADMINISTRADOR)
@@ -621,18 +627,6 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
                 * REGRA MINISTERIAL DE ZERAMENTO: Diferença positiva de {formatBRL(normData.zeroingAdjustment)} lançada em "Outras Despesas Ministeriais (Zeramento / Repasse Sede)", deixando o saldo da congregação devidamente zerado (R$ 0,00).
               </div>
             ) : null}
-            {((normData.cashBalance || 0) > 0 || (normData.pixBalance || 0) > 0) && (
-              <div className="text-[10px] font-bold text-slate-600 pt-1.5 flex justify-between gap-2 border-t border-slate-100">
-                <span>FORMA DE ENTRADA:</span>
-                <span>
-                  {(normData.cashBalance || 0) > 0 && (normData.pixBalance || 0) > 0
-                    ? `Dinheiro: ${formatBRL(normData.cashBalance || 0)} | PIX: ${formatBRL(normData.pixBalance || 0)}`
-                    : (normData.pixBalance || 0) > 0
-                    ? `PIX (${formatBRL(normData.pixBalance || 0)})`
-                    : `Dinheiro (${formatBRL(normData.cashBalance || 0)})`}
-                </span>
-              </div>
-            )}
           </div>
         </div>
 

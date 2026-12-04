@@ -87,14 +87,18 @@ export async function initDb() {
             treasurersignature TEXT DEFAULT '',
             pastorname TEXT DEFAULT 'Pr. Antônio Chaves Crus',
             pastorrole TEXT DEFAULT 'Pastor Presidente / Dirigente',
+            pastorsignature TEXT DEFAULT '',
             logo TEXT DEFAULT '',
             closingday INTEGER DEFAULT 1,
             congregationpastors JSONB DEFAULT '{}',
+            congregationsignatures JSONB DEFAULT '{}',
             CONSTRAINT single_row CHECK (id = 1)
         );
 
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS treasurersignature TEXT;
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS pastorsignature TEXT DEFAULT '';
         ALTER TABLE settings ADD COLUMN IF NOT EXISTS congregationpastors JSONB DEFAULT '{}';
+        ALTER TABLE settings ADD COLUMN IF NOT EXISTS congregationsignatures JSONB DEFAULT '{}';
 
         CREATE TABLE IF NOT EXISTS users (
             id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
@@ -644,9 +648,11 @@ apiRouter.get('/settings', async (req, res) => {
       treasurerSignature: r.treasurersignature || '',
       pastorName: r.pastorname || 'Pr. Antônio Chaves Crus',
       pastorRole: r.pastorrole || 'Pastor Presidente / Dirigente',
+      pastorSignature: r.pastorsignature || '',
       closingDay: Number(r.closingday) || 1,
       logo: r.logo || '',
-      congregationPastors: r.congregationpastors || {}
+      congregationPastors: r.congregationpastors || {},
+      congregationSignatures: r.congregationsignatures || {}
     };
     snapshotSettingsToOfflineStore(settingsObj);
     res.json(settingsObj);
@@ -659,6 +665,10 @@ apiRouter.post('/settings', async (req, res) => {
   const s = req.body || {};
   // Always persist to server offline store
   const store = readOfflineStore();
+  const mergedCongSigs = {
+    ...(store.settings.congregationSignatures || {}),
+    ...(s.congregationSignatures || {}),
+  };
   store.settings = {
     ...store.settings,
     institutionName: s.institutionName || store.settings.institutionName,
@@ -671,16 +681,18 @@ apiRouter.post('/settings', async (req, res) => {
     treasurerSignature: s.treasurerSignature ?? store.settings.treasurerSignature,
     pastorName: s.pastorName ?? store.settings.pastorName,
     pastorRole: s.pastorRole ?? store.settings.pastorRole,
+    pastorSignature: s.pastorSignature ?? store.settings.pastorSignature ?? '',
     closingDay: Number(s.closingDay) || 1,
     logo: s.logo ?? store.settings.logo,
-    congregationPastors: s.congregationPastors || store.settings.congregationPastors || {}
+    congregationPastors: s.congregationPastors || store.settings.congregationPastors || {},
+    congregationSignatures: mergedCongSigs
   };
   writeOfflineStore(store);
 
   try {
     await pool.query(
-      `INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, treasurersignature, pastorname, pastorrole, closingday, logo, congregationpastors)
-       VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
+      `INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, treasurersignature, pastorname, pastorrole, pastorsignature, closingday, logo, congregationpastors, congregationsignatures)
+       VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)
        ON CONFLICT (id) DO UPDATE SET
          institutionname = EXCLUDED.institutionname,
          cnpj = EXCLUDED.cnpj,
@@ -692,9 +704,11 @@ apiRouter.post('/settings', async (req, res) => {
          treasurersignature = EXCLUDED.treasurersignature,
          pastorname = EXCLUDED.pastorname,
          pastorrole = EXCLUDED.pastorrole,
+         pastorsignature = EXCLUDED.pastorsignature,
          closingday = EXCLUDED.closingday,
          logo = EXCLUDED.logo,
-         congregationpastors = EXCLUDED.congregationpastors`,
+         congregationpastors = EXCLUDED.congregationpastors,
+         congregationsignatures = EXCLUDED.congregationsignatures`,
       [
         s.institutionName,
         s.cnpj,
@@ -706,15 +720,80 @@ apiRouter.post('/settings', async (req, res) => {
         s.treasurerSignature || '',
         s.pastorName,
         s.pastorRole,
+        s.pastorSignature || '',
         s.closingDay || 1,
         s.logo || '',
-        JSON.stringify(s.congregationPastors || {})
+        JSON.stringify(s.congregationPastors || {}),
+        JSON.stringify(mergedCongSigs)
       ]
     );
   } catch (err: any) {
     console.warn('Neon save settings fallback to local store:', err?.message);
   }
   res.json({ success: true });
+});
+
+// Atomic per-congregation signature update so congregations never overwrite each other
+apiRouter.post('/settings/congregation-signature', async (req, res) => {
+  const { congregationKey, patch } = req.body || {};
+  const cleanKey = String(congregationKey || '').trim().toUpperCase();
+  if (!cleanKey || !patch || typeof patch !== 'object') {
+    return res.status(400).json({ error: 'Congregação e dados de assinatura são obrigatórios.' });
+  }
+
+  const store = readOfflineStore();
+  let currentMap: Record<string, any> = { ...(store.settings.congregationSignatures || {}) };
+
+  try {
+    const dbRes = await pool.query('SELECT congregationsignatures FROM settings WHERE id = 1');
+    if (dbRes.rows.length > 0 && dbRes.rows[0].congregationsignatures) {
+      currentMap = { ...currentMap, ...dbRes.rows[0].congregationsignatures };
+    }
+  } catch {}
+
+  const updatedEntry = {
+    ...(currentMap[cleanKey] || {}),
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  };
+  currentMap[cleanKey] = updatedEntry;
+
+  store.settings.congregationSignatures = currentMap;
+  if (cleanKey === 'ADGU SEDE') {
+    if ('treasurerSignature' in patch) store.settings.treasurerSignature = patch.treasurerSignature || '';
+    if ('pastorSignature' in patch) store.settings.pastorSignature = patch.pastorSignature || '';
+    if (patch.treasurerName) store.settings.treasurerName = patch.treasurerName;
+    if (patch.treasurerRole) store.settings.treasurerRole = patch.treasurerRole;
+    if (patch.pastorName) store.settings.pastorName = patch.pastorName;
+    if (patch.pastorRole) store.settings.pastorRole = patch.pastorRole;
+  }
+  writeOfflineStore(store);
+
+  try {
+    await pool.query(
+      `INSERT INTO settings (id, congregationsignatures)
+       VALUES (1, $1)
+       ON CONFLICT (id) DO UPDATE SET
+         congregationsignatures = EXCLUDED.congregationsignatures`,
+      [JSON.stringify(currentMap)]
+    );
+    if (cleanKey === 'ADGU SEDE') {
+      await pool.query(
+        `UPDATE settings SET
+           treasurersignature = COALESCE($1, treasurersignature),
+           pastorsignature = COALESCE($2, pastorsignature)
+         WHERE id = 1`,
+        [
+          'treasurerSignature' in patch ? (patch.treasurerSignature || '') : null,
+          'pastorSignature' in patch ? (patch.pastorSignature || '') : null,
+        ]
+      );
+    }
+  } catch (err: any) {
+    console.warn('Neon save congregation signature fallback to local store:', err?.message);
+  }
+
+  res.json({ success: true, congregationSignatures: currentMap });
 });
 
 // USERS & AUTH

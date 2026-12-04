@@ -1,7 +1,7 @@
 import { ReceiptRecord } from '../types';
 import { SystemSettings } from './storageService';
 import { valorPorExtenso } from './extensoService';
-import { getDefaultLogoDataUrl } from './reportPdfService';
+import { getDefaultLogoDataUrl, getSignaturesForInstitution } from './reportPdfService';
 
 const formatBRL = (val: number) =>
   new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
@@ -121,14 +121,13 @@ export const renderReceiptToPngBlob = async (
   const slateMuted = '#64748b';
   const borderCol = '#cbd5e1';
 
-  const treasurerSigSrc =
-    receipt.treasurerSignature ||
-    settings?.treasurerSignature ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
-  const pastorSigSrc =
-    receipt.pastorSignature ||
-    settings?.pastorSignature ||
-    (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+  const congSigs = getSignaturesForInstitution(receipt.institutionName, settings);
+  const treasurerSigSrc = congSigs.hasEntry
+    ? congSigs.treasurerSignature || null
+    : receipt.treasurerSignature || congSigs.treasurerSignature || null;
+  const pastorSigSrc = congSigs.hasEntry
+    ? congSigs.pastorSignature || null
+    : receipt.pastorSignature || congSigs.pastorSignature || null;
 
   let logoSrc = settings?.logo || '';
   if (!logoSrc) {

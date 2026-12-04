@@ -1,9 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { UserSession, ReceiptRecord } from '../types';
-import { getReceipts, saveReceipt, deleteReceipt, getSettings, saveSettings, SystemSettings, saveUser, getUsers } from '../services/storageService';
+import { getReceipts, saveReceipt, deleteReceipt, getSettings, saveSettings, saveCongregationSignature, SystemSettings, saveUser, getUsers } from '../services/storageService';
 import { valorPorExtenso } from '../services/extensoService';
 import { removeSignatureBackground, calcContainedSignatureBox } from '../services/signatureService';
-import { getPastorForInstitution, getDefaultLogoDataUrl } from '../services/reportPdfService';
+import { getPastorForInstitution, getDefaultLogoDataUrl, getSignaturesForInstitution, normalizeInstitutionKey } from '../services/reportPdfService';
 import { renderReceiptToPngBlob, triggerBlobDownload } from '../services/receiptImageService';
 import { jsPDF } from 'jspdf';
 import { 
@@ -136,20 +136,26 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       const settings = await getSettings();
       setChurchSettings(settings);
 
-      if (settings.treasurerName) {
+      const activeInst = institutionName || session.institution || 'ADGU SEDE';
+      const congSigs = getSignaturesForInstitution(activeInst, settings);
+      const pastorInfo = getPastorForInstitution(activeInst, settings);
+
+      if (congSigs.treasurerName) {
+        setTreasurerName(congSigs.treasurerName);
+      } else if (congSigs.isSede && settings.treasurerName) {
         setTreasurerName(settings.treasurerName);
       } else if (session.name) {
         setTreasurerName(session.name);
       }
 
-      if (settings.treasurerRole) {
+      if (congSigs.treasurerRole) {
+        setTreasurerRole(congSigs.treasurerRole);
+      } else if (congSigs.isSede && settings.treasurerRole) {
         setTreasurerRole(settings.treasurerRole);
       } else {
-        setTreasurerRole('Tesoureiro Geral');
+        setTreasurerRole(congSigs.isSede ? 'Tesoureiro Geral' : 'Tesoureiro Local');
       }
 
-      const activeInst = institutionName || session.institution || 'SEDE';
-      const pastorInfo = getPastorForInstitution(activeInst, settings);
       setPastorName(pastorInfo.pastorName);
       setPastorRole(pastorInfo.pastorRole);
 
@@ -161,12 +167,21 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     }
   };
 
-  // Atualizar automaticamente o Pastor Dirigente ao mudar de congregação
+  // Atualizar automaticamente Pastor Dirigente e dados da tesouraria ao mudar de congregação
   useEffect(() => {
     if (churchSettings && institutionName) {
+      const congSigs = getSignaturesForInstitution(institutionName, churchSettings);
       const pastorInfo = getPastorForInstitution(institutionName, churchSettings);
       setPastorName(pastorInfo.pastorName);
       setPastorRole(pastorInfo.pastorRole);
+      if (congSigs.treasurerName) {
+        setTreasurerName(congSigs.treasurerName);
+      } else if (normalizeInstitutionKey(institutionName) === normalizeInstitutionKey(session.institution) && session.name) {
+        setTreasurerName(session.name);
+      }
+      if (congSigs.treasurerRole) {
+        setTreasurerRole(congSigs.treasurerRole);
+      }
     }
   }, [institutionName, churchSettings]);
 
@@ -186,47 +201,50 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     return new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' }).format(val || 0);
   };
 
+  const resolveActiveSignatures = (targetInst?: string | null, receipt?: ReceiptRecord | null, overrideSettings?: Partial<SystemSettings> | null) => {
+    const effectiveSettings = overrideSettings || churchSettings;
+    const inst = targetInst || receipt?.institutionName || institutionName || session.institution;
+    const congSigs = getSignaturesForInstitution(inst, effectiveSettings);
+    const sameUserCong =
+      currentUser &&
+      normalizeInstitutionKey(currentUser.institution) === normalizeInstitutionKey(inst);
+    const userFallbackSig = !congSigs.hasEntry && sameUserCong ? currentUser?.signature || '' : '';
+
+    const treasurerSig = congSigs.hasEntry
+      ? congSigs.treasurerSignature || ''
+      : receipt?.treasurerSignature || congSigs.treasurerSignature || userFallbackSig || '';
+    const pastorSig = congSigs.hasEntry
+      ? congSigs.pastorSignature || ''
+      : receipt?.pastorSignature || congSigs.pastorSignature || '';
+
+    return { treasurerSig: treasurerSig || null, pastorSig: pastorSig || null };
+  };
+
   const handleSignatureUpload = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
     try {
       setSaving(true);
+      const targetInst = institutionName.trim() || session.institution;
       // Remove o fundo da folha automaticamente deixando apenas o traço da assinatura nítido
       const cleanSig = await removeSignatureBackground(file, { inkMode: 'BLUE' });
 
-      // Salva no localStorage para disponibilidade instantânea
-      localStorage.setItem('adgu_treasurer_signature', cleanSig);
+      const updatedSettings = await saveCongregationSignature(targetInst, {
+        treasurerSignature: cleanSig,
+        treasurerName: treasurerName.trim() || session.name,
+        treasurerRole: treasurerRole.trim() || 'Tesoureiro Local',
+      });
+      setChurchSettings(updatedSettings);
 
-      // Atualiza usuário atual
-      if (currentUser) {
+      const isOwnCong =
+        normalizeInstitutionKey(targetInst) === normalizeInstitutionKey(session.institution);
+      if (currentUser && isOwnCong) {
         const updatedUser = { ...currentUser, signature: cleanSig, signatureType: 'UPLOADED' as const };
         setCurrentUser(updatedUser);
         try { await saveUser(updatedUser); } catch {}
-      } else {
-        setCurrentUser({
-          id: session.id,
-          username: session.name || 'tesoureiro',
-          password: '',
-          name: session.name || 'Tesoureiro',
-          role: session.role,
-          institution: session.institution,
-          active: true,
-          signature: cleanSig,
-          signatureType: 'UPLOADED'
-        });
       }
 
-      // Atualiza configurações da igreja (para refletir em recibos e relatórios)
-      try {
-        const current = await getSettings();
-        const updatedSettings: SystemSettings = { ...current, treasurerSignature: cleanSig };
-        setChurchSettings(updatedSettings);
-        await saveSettings(updatedSettings);
-      } catch (err) {
-        console.warn("Aviso ao salvar configurações da igreja com assinatura:", err);
-      }
-
-      setSuccessMsg("Assinatura salva com sucesso! O fundo foi removido automaticamente.");
+      setSuccessMsg(`Assinatura salva para ${targetInst}! O fundo foi removido automaticamente.`);
       setTimeout(() => setSuccessMsg(null), 3500);
     } catch (err) {
       console.error("Erro ao processar assinatura:", err);
@@ -237,20 +255,18 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   };
 
   const handleSignatureRemove = async () => {
-    localStorage.removeItem('adgu_treasurer_signature');
-    if (currentUser) {
+    const targetInst = institutionName.trim() || session.institution;
+    const updatedSettings = await saveCongregationSignature(targetInst, { treasurerSignature: '' });
+    setChurchSettings(updatedSettings);
+
+    const isOwnCong =
+      normalizeInstitutionKey(targetInst) === normalizeInstitutionKey(session.institution);
+    if (currentUser && isOwnCong) {
       const updatedUser = { ...currentUser, signature: '' };
       setCurrentUser(updatedUser);
       try { await saveUser(updatedUser); } catch {}
-    } else {
-      setCurrentUser(null);
     }
-    if (churchSettings) {
-      const updatedSettings = { ...churchSettings, treasurerSignature: '' };
-      setChurchSettings(updatedSettings);
-      try { await saveSettings(updatedSettings); } catch {}
-    }
-    setSuccessMsg("Assinatura removida.");
+    setSuccessMsg(`Assinatura removida de ${targetInst}.`);
     setTimeout(() => setSuccessMsg(null), 3000);
   };
 
@@ -264,24 +280,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     e.preventDefault();
     setSavingSettings(true);
     try {
-      const current = await getSettings();
-      const currentSig = churchSettings?.treasurerSignature || current.treasurerSignature || currentUser?.signature || localStorage.getItem('adgu_treasurer_signature') || '';
-      const currentPastorSig = churchSettings?.pastorSignature || current.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '';
-      const updated: SystemSettings = {
-        ...current,
+      const targetInst = institutionName.trim() || session.institution;
+      const updated = await saveCongregationSignature(targetInst, {
         treasurerName: treasurerName.trim(),
         treasurerRole: treasurerRole.trim(),
-        treasurerSignature: currentSig,
         pastorName: pastorName.trim(),
         pastorRole: pastorRole.trim(),
-        pastorSignature: currentPastorSig,
-        president: pastorName.trim(),
-        institutionName: churchSettings?.institutionName || current.institutionName,
-        cnpj: churchSettings?.cnpj || current.cnpj,
-        address: churchSettings?.address || current.address,
-        congregationPastors: current.congregationPastors
-      };
-      await saveSettings(updated);
+      });
       setChurchSettings(updated);
       setSuccessMsg("Configurações do recibo salvas como padrão!");
       setTimeout(() => setSuccessMsg(null), 3500);
@@ -349,6 +354,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         ? (description.trim() || `Dízimos e Ofertas Eclesiásticas`)
         : description.trim();
 
+      const targetInst = institutionName.trim() || session.institution;
+      const activeSigs = resolveActiveSignatures(targetInst);
+
       const newReceipt: ReceiptRecord = {
         id: crypto.randomUUID(),
         number: numStr,
@@ -361,12 +369,12 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         city: city.trim() || 'Maracanaú - CE',
         treasurerName: treasurerName.trim() || session.name,
         treasurerRole: treasurerRole.trim() || 'Tesoureiro Geral',
-        treasurerSignature: currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null) || undefined,
+        treasurerSignature: activeSigs.treasurerSig || undefined,
         treasurerSignatureType: 'UPLOADED',
         pastorName: pastorName.trim() || 'Pr. Antônio Chaves Crus',
         pastorRole: pastorRole.trim() || 'Pastor Presidente / Dirigente',
-        pastorSignature: churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null) || undefined,
-        institutionName: institutionName.trim() || session.institution,
+        pastorSignature: activeSigs.pastorSig || undefined,
+        institutionName: targetInst,
         tithes: tithesVal,
         offerings: offeringsVal,
         specialOfferings: specialVal,
@@ -434,6 +442,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     if (type === 'DESPESA') prefix = 'REC-DESP';
     if (type === 'MEMBRO') prefix = 'REC-MEMBRO';
 
+    const previewInst = institutionName.trim() || session.institution || 'Sede Administrativa';
+    const previewSigs = resolveActiveSignatures(previewInst);
+
     return {
       id: 'preview',
       number: `${prefix}-${year}/${count.toString().padStart(4, '0')}`,
@@ -446,11 +457,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       city: city.trim() || 'Maracanaú - CE',
       treasurerName: treasurerName.trim() || 'Tesoureiro Geral',
       treasurerRole: treasurerRole.trim() || 'Tesoureiro Geral',
-      treasurerSignature: currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null) || undefined,
+      treasurerSignature: previewSigs.treasurerSig || undefined,
       pastorName: pastorName.trim() || 'Pr. Antônio Chaves Crus',
       pastorRole: pastorRole.trim() || 'Pastor Presidente / Dirigente',
-      pastorSignature: churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null) || undefined,
-      institutionName: institutionName.trim() || 'Sede Administrativa',
+      pastorSignature: previewSigs.pastorSig || undefined,
+      institutionName: previewInst,
       tithes: parseVal(tithes),
       offerings: parseVal(offerings),
       specialOfferings: parseVal(specialOfferings),
@@ -721,8 +732,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     // 7. Signature Boxes
     const sigBoxH = 46;
     const sigY = curY + 2;
-    const tSigVia = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
-    const pSigVia = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const viaSigs = resolveActiveSignatures(receipt.institutionName, receipt, settings);
+    const tSigVia = viaSigs.treasurerSig;
+    const pSigVia = viaSigs.pastorSig;
 
     if (layout === 'SINGLE_PASTOR' || layout === 'SINGLE_TREASURER') {
       const isTreasurer = layout === 'SINGLE_TREASURER';
@@ -1177,8 +1189,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     const sigBoxW = (bodyW - 8) / 3; // ~55mm cada
     const sigBoxH = 48;
     const sigY = startY + cardHeight - sigBoxH - 22;
-    const tSigLarge = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
-    const pSigLarge = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const largeSigs = resolveActiveSignatures(receipt.institutionName, receipt, settings);
+    const tSigLarge = largeSigs.treasurerSig;
+    const pSigLarge = largeSigs.pastorSig;
 
     const drawSigBlock = (
       boxX: number,
@@ -1543,8 +1556,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     // Assinaturas compactas
     const sigBoxH = 21;
     const sigY = startY + cardHeight - sigBoxH - 3;
-    const tSigCompact = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
-    const pSigCompact = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const compactSigs = resolveActiveSignatures(receipt.institutionName, receipt, settings);
+    const tSigCompact = compactSigs.treasurerSig;
+    const pSigCompact = compactSigs.pastorSig;
 
     if (layout === 'SINGLE_PASTOR' || layout === 'SINGLE_TREASURER') {
       const isTreasurer = layout === 'SINGLE_TREASURER';
@@ -1917,8 +1931,9 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     const isLarge = size === 'LARGE';
     const isCompact = size === 'COMPACT';
     const isSmall = size === 'SMALL';
-    const sigImg = rec.treasurerSignature || currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
-    const pastorSigImg = rec.pastorSignature || churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    const cardSigs = resolveActiveSignatures(rec.institutionName, rec);
+    const sigImg = cardSigs.treasurerSig;
+    const pastorSigImg = cardSigs.pastorSig;
 
     return (
       <div 
@@ -3346,35 +3361,46 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
               </div>
 
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-600">Tesoureiro</span>
-                  <div className="h-14 w-full flex items-center justify-center">
-                    {currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_treasurer_signature')) ? (
-                      <img
-                        src={currentUser?.signature || churchSettings?.treasurerSignature || (localStorage.getItem('adgu_treasurer_signature') || '')}
-                        className="max-h-full max-w-full object-contain"
-                        alt="Assinatura Tesoureiro"
-                      />
-                    ) : (
-                      <span className="text-xs text-slate-400">Não cadastrada</span>
-                    )}
-                  </div>
-                </div>
+                {(() => {
+                  const tabSigs = resolveActiveSignatures(institutionName || session.institution);
+                  return (
+                    <>
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          Tesoureiro ({institutionName || session.institution})
+                        </span>
+                        <div className="h-14 w-full flex items-center justify-center">
+                          {tabSigs.treasurerSig ? (
+                            <img
+                              src={tabSigs.treasurerSig}
+                              className="max-h-full max-w-full object-contain"
+                              alt="Assinatura Tesoureiro"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-400">Não cadastrada</span>
+                          )}
+                        </div>
+                      </div>
 
-                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
-                  <span className="text-[11px] font-semibold text-slate-600">Pastor / Dirigente</span>
-                  <div className="h-14 w-full flex items-center justify-center">
-                    {churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_pastor_signature')) ? (
-                      <img
-                        src={churchSettings?.pastorSignature || (localStorage.getItem('adgu_pastor_signature') || '')}
-                        className="max-h-full max-w-full object-contain"
-                        alt="Assinatura Pastor"
-                      />
-                    ) : (
-                      <span className="text-xs text-slate-400">Não cadastrada</span>
-                    )}
-                  </div>
-                </div>
+                      <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
+                        <span className="text-[11px] font-semibold text-slate-600">
+                          Pastor / Dirigente ({institutionName || session.institution})
+                        </span>
+                        <div className="h-14 w-full flex items-center justify-center">
+                          {tabSigs.pastorSig ? (
+                            <img
+                              src={tabSigs.pastorSig}
+                              className="max-h-full max-w-full object-contain"
+                              alt="Assinatura Pastor"
+                            />
+                          ) : (
+                            <span className="text-xs text-slate-400">Não cadastrada</span>
+                          )}
+                        </div>
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
             </div>
           </div>

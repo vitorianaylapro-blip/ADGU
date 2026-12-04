@@ -14,9 +14,22 @@ export interface OfflineStoreData {
     treasurerSignature: string;
     pastorName: string;
     pastorRole: string;
+    pastorSignature?: string;
     closingDay: number;
     logo: string;
     congregationPastors: Record<string, { pastorName: string; pastorRole?: string }>;
+    congregationSignatures?: Record<
+      string,
+      {
+        treasurerSignature?: string;
+        pastorSignature?: string;
+        treasurerName?: string;
+        treasurerRole?: string;
+        pastorName?: string;
+        pastorRole?: string;
+        updatedAt?: string;
+      }
+    >;
   };
   users: UserAccount[];
   reports: FinancialReport[];
@@ -41,9 +54,11 @@ const DEFAULT_STORE: OfflineStoreData = {
     treasurerSignature: '',
     pastorName: 'Pr. Antônio Chaves Crus',
     pastorRole: 'Pastor Presidente / Dirigente',
+    pastorSignature: '',
     closingDay: 1,
     logo: '',
     congregationPastors: {},
+    congregationSignatures: {},
   },
   users: [
     {
