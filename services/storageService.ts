@@ -67,9 +67,20 @@ function mapReportFromDb(r: any): FinancialReport {
   const sedeExp = Number(r.sedeexpense) || 0;
   const prebendaExp = Number(r.prebendaexpense) || 0;
   const inferredNoDiscount = !!(r.nodiscount || (totalRev > 0 && sedeExp === 0 && prebendaExp === 0));
+  const normalizedDate =
+    typeof r.date === 'string'
+      ? r.date.split('T')[0]
+      : r.date
+      ? new Date(r.date).toISOString().split('T')[0]
+      : '';
+  const derivedCompetence =
+    normalizedDate && normalizedDate.length >= 7
+      ? `${normalizedDate.slice(5, 7)}/${normalizedDate.slice(0, 4)}`
+      : undefined;
+
   return {
     id: r.id,
-    date: typeof r.date === 'string' ? r.date.split('T')[0] : (r.date ? new Date(r.date).toISOString().split('T')[0] : ''),
+    date: normalizedDate,
     institutionName: r.institutionname,
     reporterName: r.reportername,
     userId: r.userid,
@@ -113,7 +124,7 @@ function mapReportFromDb(r: any): FinancialReport {
     emailSentToAdmin: !!r.emailsenttoadmin,
     emailSentAt: r.emailsentat ? new Date(r.emailsentat).toISOString() : undefined,
     noDiscount: inferredNoDiscount,
-    competence: r.competence || (r.archivemonth ? r.archivemonth : (r.date ? (typeof r.date === 'string' ? `${r.date.split('T')[0].slice(5, 7)}/${r.date.split('T')[0].slice(0, 4)}` : '') : undefined))
+    competence: r.competence || r.archivemonth || derivedCompetence
   };
 }
 
@@ -184,12 +195,14 @@ export const getDatabaseStatus = async () => {
   // 1. Tentar via endpoint de API Express / Netlify Function
   try {
     const data = await apiFetch<{ status: string; provider: string; counts: any }>('/api/db/status');
-    if (data && data.status === 'connected') return data;
+    if (data && (data.status === 'connected' || data.status === 'fallback')) {
+      return data;
+    }
   } catch (err) {
     // API endpoint indisponível (ex.: Netlify estático)
   }
 
-  // 2. Fallback direto ao Neon PostgreSQL via HTTP (funciona 100% no Netlify sem backend)
+  // 2. Fallback direto ao Neon PostgreSQL via HTTP
   try {
     const [u, r, t, rc] = await Promise.all([
       sql`SELECT count(*) FROM users`,
@@ -209,9 +222,135 @@ export const getDatabaseStatus = async () => {
     };
   } catch (directErr) {
     console.warn("Direct Neon status error:", directErr);
-    return { status: 'offline', provider: 'Local Storage', counts: {} };
+    const localReports = await getLocalReportsMerged();
+    return {
+      status: 'offline',
+      provider: 'Armazenamento Local (Navegador)',
+      counts: {
+        reports: localReports.filter(r => !r.deletedAt).length,
+        transactions: getLocalTransactions().filter(t => !(t as any).deletedAt).length,
+        users: getLocalUsers().length,
+        receipts: 0
+      }
+    };
   }
 };
+
+// ---------------- INDEXEDDB OFFLINE STORAGE (NO 5MB LIMIT FOR PHOTOS) ----------------
+const IDB_NAME = 'adgu_offline_db';
+const IDB_STORE_REPORTS = 'reports';
+
+function openOfflineDb(): Promise<IDBDatabase | null> {
+  return new Promise((resolve) => {
+    try {
+      if (typeof indexedDB === 'undefined') {
+        resolve(null);
+        return;
+      }
+      const req = indexedDB.open(IDB_NAME, 1);
+      req.onupgradeneeded = () => {
+        const db = req.result;
+        if (!db.objectStoreNames.contains(IDB_STORE_REPORTS)) {
+          db.createObjectStore(IDB_STORE_REPORTS, { keyPath: 'id' });
+        }
+      };
+      req.onsuccess = () => resolve(req.result);
+      req.onerror = () => resolve(null);
+    } catch {
+      resolve(null);
+    }
+  });
+}
+
+async function idbGetAllReports(): Promise<FinancialReport[]> {
+  const db = await openOfflineDb();
+  if (!db) return [];
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_REPORTS, 'readonly');
+      const store = tx.objectStore(IDB_STORE_REPORTS);
+      const req = store.getAll();
+      req.onsuccess = () => resolve(Array.isArray(req.result) ? req.result : []);
+      req.onerror = () => resolve([]);
+    } catch {
+      resolve([]);
+    }
+  });
+}
+
+async function idbSaveAllReports(reports: FinancialReport[]): Promise<void> {
+  const db = await openOfflineDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_REPORTS, 'readwrite');
+      const store = tx.objectStore(IDB_STORE_REPORTS);
+      for (const r of reports) {
+        if (r && r.id) {
+          store.put(r);
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbUpsertReport(report: FinancialReport): Promise<void> {
+  if (!report?.id) return;
+  const db = await openOfflineDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_REPORTS, 'readwrite');
+      tx.objectStore(IDB_STORE_REPORTS).put(report);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+async function idbDeleteReport(id: string): Promise<void> {
+  const db = await openOfflineDb();
+  if (!db) return;
+  return new Promise((resolve) => {
+    try {
+      const tx = db.transaction(IDB_STORE_REPORTS, 'readwrite');
+      tx.objectStore(IDB_STORE_REPORTS).delete(id);
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => resolve();
+    } catch {
+      resolve();
+    }
+  });
+}
+
+function mergeReportsById(primary: FinancialReport[], secondary: FinancialReport[]): FinancialReport[] {
+  const byId = new Map<string, FinancialReport>();
+  for (const r of secondary) {
+    if (r && r.id) byId.set(r.id, r);
+  }
+  for (const r of primary) {
+    if (r && r.id) {
+      const existing = byId.get(r.id);
+      // Preserve rich attachments from local cache if remote stripped them
+      if (existing && (!r.attachments || r.attachments.length === 0) && existing.attachments && existing.attachments.length > 0) {
+        byId.set(r.id, { ...r, attachments: existing.attachments });
+      } else {
+        byId.set(r.id, r);
+      }
+    }
+  }
+  return Array.from(byId.values()).sort((a, b) => {
+    const d = (b.date || '').localeCompare(a.date || '');
+    if (d !== 0) return d;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+}
 
 // ---------------- LOCAL STORAGE UTILS ----------------
 const getLocalUsers = (): UserAccount[] => {
@@ -240,11 +379,31 @@ const getLocalReports = (): FinancialReport[] => {
   }
 };
 
+const getLocalReportsMerged = async (): Promise<FinancialReport[]> => {
+  const lsReports = getLocalReports();
+  const idbReports = await idbGetAllReports();
+  return mergeReportsById(idbReports, lsReports);
+};
+
 const saveLocalReports = (reports: FinancialReport[]) => {
+  // Always persist full reports (with photos) to IndexedDB
+  void idbSaveAllReports(reports);
   try {
     localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(reports));
   } catch (e) {
-    console.error("Erro ao salvar relatórios locais:", e);
+    // Fallback if base64 attachments exceed 5MB localStorage quota: store lightweight copy in localStorage while full copy stays in IndexedDB
+    try {
+      const compact = reports.map((r) => ({
+        ...r,
+        attachments: (r.attachments || []).map((att) => ({
+          ...att,
+          data: typeof att.data === 'string' && att.data.startsWith('data:') && att.data.length > 20000 ? '' : att.data,
+        })),
+      }));
+      localStorage.setItem(STORAGE_KEYS.REPORTS, JSON.stringify(compact));
+    } catch (e2) {
+      console.warn("LocalStorage quota atingida; relatórios preservados no IndexedDB:", e2);
+    }
   }
 };
 
@@ -485,10 +644,15 @@ export const getSettings = async (): Promise<SystemSettings> => {
   try {
     const apiRes = await apiFetch<SystemSettings>('/api/settings');
     if (apiRes && apiRes.institutionName) {
+      const merged: SystemSettings = {
+        ...apiRes,
+        treasurerSignature: apiRes.treasurerSignature || localStorage.getItem('adgu_treasurer_signature') || '',
+        pastorSignature: apiRes.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '',
+      };
       try {
-        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(apiRes));
+        localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(merged));
       } catch {}
-      return apiRes;
+      return merged;
     }
   } catch (err) {}
 
@@ -510,7 +674,7 @@ export const getSettings = async (): Promise<SystemSettings> => {
         pastorName: r.pastorname || 'Pr. Antônio Chaves Crus',
         pastorRole: r.pastorrole || 'Pastor Presidente / Dirigente',
         pastorCpf: r.pastorcpf || '',
-        pastorSignature: r.pastorsignature || '',
+        pastorSignature: r.pastorsignature || localStorage.getItem('adgu_pastor_signature') || '',
         closingDay: Number(r.closingday) || 1,
         logo: r.logo || '',
         congregationPastors: r.congregationpastors || {}
@@ -519,6 +683,9 @@ export const getSettings = async (): Promise<SystemSettings> => {
         localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(sData));
         if (sData.treasurerSignature) {
           localStorage.setItem('adgu_treasurer_signature', sData.treasurerSignature);
+        }
+        if (sData.pastorSignature) {
+          localStorage.setItem('adgu_pastor_signature', sData.pastorSignature);
         }
       } catch {}
       return sData;
@@ -530,6 +697,7 @@ export const getSettings = async (): Promise<SystemSettings> => {
     if (data) {
       const parsed = JSON.parse(data);
       const cachedSig = parsed.treasurerSignature || localStorage.getItem('adgu_treasurer_signature') || '';
+      const cachedPastorSig = parsed.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '';
       return {
         institutionName: 'Assembleia de Deus Geração Unida',
         cnpj: '49.386.673/0001-10',
@@ -542,16 +710,17 @@ export const getSettings = async (): Promise<SystemSettings> => {
         pastorName: 'Pr. Antônio Chaves Crus',
         pastorRole: 'Pastor Presidente / Dirigente',
         pastorCpf: '',
-        pastorSignature: '',
         closingDay: 1,
         congregationPastors: {},
         ...parsed,
-        treasurerSignature: cachedSig || parsed.treasurerSignature || ''
+        treasurerSignature: cachedSig,
+        pastorSignature: cachedPastorSig
       };
     }
   } catch {}
 
   const defaultSig = localStorage.getItem('adgu_treasurer_signature') || '';
+  const defaultPastorSig = localStorage.getItem('adgu_pastor_signature') || '';
   return {
     institutionName: 'Assembleia de Deus Geração Unida',
     cnpj: '49.386.673/0001-10',
@@ -565,7 +734,7 @@ export const getSettings = async (): Promise<SystemSettings> => {
     pastorName: 'Pr. Antônio Chaves Crus',
     pastorRole: 'Pastor Presidente / Dirigente',
     pastorCpf: '',
-    pastorSignature: '',
+    pastorSignature: defaultPastorSig,
     closingDay: 1,
     congregationPastors: {}
   };
@@ -610,6 +779,13 @@ export const saveSettings = async (settings: SystemSettings) => {
     localStorage.setItem(STORAGE_KEYS.SETTINGS, JSON.stringify(settings));
     if (settings.treasurerSignature) {
       localStorage.setItem('adgu_treasurer_signature', settings.treasurerSignature);
+    } else {
+      localStorage.removeItem('adgu_treasurer_signature');
+    }
+    if (settings.pastorSignature) {
+      localStorage.setItem('adgu_pastor_signature', settings.pastorSignature);
+    } else {
+      localStorage.removeItem('adgu_pastor_signature');
     }
     notifyUpdate('settings-updated');
   } catch (e) {
@@ -619,69 +795,108 @@ export const saveSettings = async (settings: SystemSettings) => {
 };
 
 // ---------------- REPORTS ----------------
+const filterReportsList = (
+  list: FinancialReport[],
+  institution?: string,
+  includeDeleted = false
+): FinancialReport[] => {
+  let filtered = [...list];
+  if (institution && institution !== 'ALL') {
+    const target = institution.trim().toLowerCase();
+    filtered = filtered.filter((r) => (r.institutionName || '').trim().toLowerCase() === target);
+  }
+  if (includeDeleted) {
+    filtered = filtered.filter((r) => r.deletedAt !== null && r.deletedAt !== undefined);
+  } else {
+    filtered = filtered.filter((r) => r.deletedAt === null || r.deletedAt === undefined);
+  }
+  return filtered.sort((a, b) => {
+    const d = (b.date || '').localeCompare(a.date || '');
+    if (d !== 0) return d;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+};
+
 export const getReports = async (institution?: string, includeDeleted = false): Promise<FinancialReport[]> => {
   const query = new URLSearchParams();
   if (institution) query.append('institution', institution);
   if (includeDeleted) query.append('includeDeleted', 'true');
 
+  const localAll = await getLocalReportsMerged();
+  let remoteList: FinancialReport[] | null = null;
+  let apiReachable = false;
+
+  // 1. Tentar via API do servidor (inclui Neon + armazenamento persistente de fallback no servidor)
   try {
     const apiRes = await apiFetch<FinancialReport[]>(`/api/reports?${query.toString()}`);
     if (apiRes && Array.isArray(apiRes)) {
-      if (!institution || institution === 'ALL') {
-        saveLocalReports(apiRes);
-      }
-      return apiRes;
+      remoteList = apiRes;
+      apiReachable = true;
     }
   } catch (err) {}
 
-  // Direct Neon query fallback (Netlify / static hosting)
-  try {
-    let rows: any[];
-    if (includeDeleted) {
-      if (institution && institution !== 'ALL') {
-        rows = await sql`SELECT * FROM reports WHERE deletedat IS NOT NULL AND institutionname = ${institution} ORDER BY date DESC, createdat DESC`;
+  // 2. Fallback direto ao Neon PostgreSQL via HTTP apenas se a API não respondeu
+  if (!remoteList) {
+    try {
+      let rows: any[];
+      if (includeDeleted) {
+        if (institution && institution !== 'ALL') {
+          rows = await sql`SELECT * FROM reports WHERE deletedat IS NOT NULL AND LOWER(TRIM(institutionname)) = LOWER(TRIM(${institution})) ORDER BY date DESC, createdat DESC`;
+        } else {
+          rows = await sql`SELECT * FROM reports WHERE deletedat IS NOT NULL ORDER BY date DESC, createdat DESC`;
+        }
       } else {
-        rows = await sql`SELECT * FROM reports WHERE deletedat IS NOT NULL ORDER BY date DESC, createdat DESC`;
+        if (institution && institution !== 'ALL') {
+          rows = await sql`SELECT * FROM reports WHERE deletedat IS NULL AND LOWER(TRIM(institutionname)) = LOWER(TRIM(${institution})) ORDER BY date DESC, createdat DESC`;
+        } else {
+          rows = await sql`SELECT * FROM reports WHERE deletedat IS NULL ORDER BY date DESC, createdat DESC`;
+        }
       }
-    } else {
-      if (institution && institution !== 'ALL') {
-        rows = await sql`SELECT * FROM reports WHERE deletedat IS NULL AND institutionname = ${institution} ORDER BY date DESC, createdat DESC`;
-      } else {
-        rows = await sql`SELECT * FROM reports WHERE deletedat IS NULL ORDER BY date DESC, createdat DESC`;
+      if (rows && Array.isArray(rows)) {
+        remoteList = rows.map(mapReportFromDb);
+      }
+    } catch (directErr) {
+      console.warn("Direct Neon getReports fallback to local:", directErr);
+    }
+  }
+
+  // 3. Mesclar relatórios remotos + locais (IndexedDB + localStorage) sem nunca perder nenhum relatório enviado
+  if (remoteList) {
+    const localFiltered = filterReportsList(localAll, institution, includeDeleted);
+    const mergedFiltered = mergeReportsById(remoteList, localFiltered);
+
+    // Sincronizar silenciosamente relatórios que existem apenas localmente para o servidor
+    if (apiReachable && !includeDeleted && (!institution || institution === 'ALL')) {
+      const remoteIds = new Set(remoteList.map((r) => r.id));
+      const unsyncedLocal = localFiltered.filter((r) => r.id && !remoteIds.has(r.id));
+      if (unsyncedLocal.length > 0) {
+        Promise.all(
+          unsyncedLocal.map((r) =>
+            apiFetch('/api/reports', {
+              method: 'POST',
+              body: JSON.stringify(r),
+            }).catch(() => {})
+          )
+        ).catch(() => {});
       }
     }
-    if (rows && Array.isArray(rows)) {
-      const list = rows.map(mapReportFromDb);
-      if (!institution || institution === 'ALL') {
-        saveLocalReports(list);
-      }
-      return list;
-    }
-  } catch (directErr) {
-    console.warn("Direct Neon getReports error:", directErr);
+
+    // Atualizar cache local preservando também relatórios excluídos/de outras unidades
+    const updatedLocalAll = mergeReportsById(mergedFiltered, localAll);
+    saveLocalReports(updatedLocalAll);
+
+    return filterReportsList(mergedFiltered, institution, includeDeleted);
   }
 
   await ensureAdminMasterInDb();
-  let list = getLocalReports();
-
-  if (institution && institution !== 'ALL') {
-    list = list.filter(r => r.institutionName === institution);
-  }
-
-  if (includeDeleted) {
-    list = list.filter(r => r.deletedAt !== null && r.deletedAt !== undefined);
-  } else {
-    list = list.filter(r => r.deletedAt === null || r.deletedAt === undefined);
-  }
-
-  return list.sort((a, b) => b.date.localeCompare(a.date));
+  return filterReportsList(localAll, institution, includeDeleted);
 };
 
 export const saveReport = async (report: FinancialReport) => {
   await ensureAdminMasterInDb();
 
   const reportToSave: FinancialReport = {
-    id: report.id,
+    id: report.id || crypto.randomUUID(),
     date: report.date,
     institutionName: report.institutionName,
     reporterName: report.reporterName,
@@ -729,8 +944,19 @@ export const saveReport = async (report: FinancialReport) => {
     competence: report.competence || (report.date ? `${report.date.slice(5, 7)}/${report.date.slice(0, 4)}` : undefined)
   };
 
+  // 1. Salvar imediatamente no IndexedDB + localStorage para garantir que o relatório nunca se perca
+  await idbUpsertReport(reportToSave);
+  const localReports = await getLocalReportsMerged();
+  const idx = localReports.findIndex(r => r.id === reportToSave.id);
+  if (idx > -1) {
+    localReports[idx] = reportToSave;
+  } else {
+    localReports.unshift(reportToSave);
+  }
+  saveLocalReports(localReports);
+
+  // 2. Salvar via API do servidor (persiste no fallback do servidor e tenta Neon)
   let savedRemotely = false;
-  // Remote DB save via API
   try {
     await apiFetch('/api/reports', {
       method: 'POST',
@@ -739,7 +965,7 @@ export const saveReport = async (report: FinancialReport) => {
     savedRemotely = true;
   } catch (err) {}
 
-  // Direct Neon query fallback (Netlify)
+  // 3. Fallback direto ao Neon apenas se a API falhou
   if (!savedRemotely) {
     try {
       await sql`
@@ -774,30 +1000,26 @@ export const saveReport = async (report: FinancialReport) => {
           approvalstatus = EXCLUDED.approvalstatus, nodiscount = EXCLUDED.nodiscount, competence = EXCLUDED.competence
       `;
     } catch (directErr) {
-      console.warn("Direct Neon saveReport error:", directErr);
+      console.warn("Direct Neon saveReport error (salvo localmente):", directErr);
     }
   }
 
-  // Local cache update
-  const reports = getLocalReports();
-  const idx = reports.findIndex(r => r.id === report.id);
-  if (idx > -1) {
-    reports[idx] = reportToSave;
-  } else {
-    reports.push(reportToSave);
-  }
-
-  saveLocalReports(reports);
   notifyUpdate('reports-updated');
 };
 
 export const updateReportLockStatus = async (id: string, locked: boolean) => {
-  await apiFetch(`/api/reports/${id}/lock`, {
-    method: 'PUT',
-    body: JSON.stringify({ locked })
-  });
+  try {
+    await apiFetch(`/api/reports/${id}/lock`, {
+      method: 'PUT',
+      body: JSON.stringify({ locked })
+    });
+  } catch (err) {
+    try {
+      await sql`UPDATE reports SET locked = ${locked} WHERE id = ${id}`;
+    } catch {}
+  }
 
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const idx = reports.findIndex(r => r.id === id);
   if (idx > -1) {
     reports[idx].locked = locked;
@@ -812,12 +1034,16 @@ export const updateReportApprovalStatus = async (
   approvedBy?: string,
   rejectionReason?: string
 ) => {
-  await apiFetch(`/api/reports/${id}/approval`, {
-    method: 'PUT',
-    body: JSON.stringify({ status, approvedBy, rejectionReason })
-  });
+  try {
+    await apiFetch(`/api/reports/${id}/approval`, {
+      method: 'PUT',
+      body: JSON.stringify({ status, approvedBy, rejectionReason })
+    });
+  } catch (err) {
+    console.warn('Offline updateReportApprovalStatus:', err);
+  }
 
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const idx = reports.findIndex(r => r.id === id);
   if (idx > -1) {
     reports[idx].approvalStatus = status;
@@ -849,7 +1075,7 @@ export const updateReportCompetence = async (id: string, competence: string) => 
     } catch (sqlErr) {}
   }
 
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const idx = reports.findIndex(r => r.id === id);
   if (idx > -1) {
     reports[idx].competence = competence;
@@ -859,11 +1085,15 @@ export const updateReportCompetence = async (id: string, competence: string) => 
 };
 
 export const deleteReport = async (id: string, userId: string) => {
-  await apiFetch(`/api/reports/${id}?userId=${encodeURIComponent(userId)}`, {
-    method: 'DELETE'
-  });
+  try {
+    await apiFetch(`/api/reports/${id}?userId=${encodeURIComponent(userId)}`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    console.warn('Offline deleteReport:', err);
+  }
 
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const idx = reports.findIndex(r => r.id === id);
   if (idx > -1) {
     reports[idx].deletedAt = new Date().toISOString();
@@ -874,11 +1104,15 @@ export const deleteReport = async (id: string, userId: string) => {
 };
 
 export const restoreReport = async (id: string) => {
-  await apiFetch(`/api/reports/${id}/restore`, {
-    method: 'POST'
-  });
+  try {
+    await apiFetch(`/api/reports/${id}/restore`, {
+      method: 'POST'
+    });
+  } catch (err) {
+    console.warn('Offline restoreReport:', err);
+  }
 
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const idx = reports.findIndex(r => r.id === id);
   if (idx > -1) {
     reports[idx].deletedAt = undefined;
@@ -889,24 +1123,33 @@ export const restoreReport = async (id: string) => {
 };
 
 export const deleteReportPermanently = async (id: string) => {
-  await apiFetch(`/api/reports/${id}/permanent`, {
-    method: 'DELETE'
-  });
+  try {
+    await apiFetch(`/api/reports/${id}/permanent`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    console.warn('Offline deleteReportPermanently:', err);
+  }
 
-  let reports = getLocalReports();
+  await idbDeleteReport(id);
+  let reports = await getLocalReportsMerged();
   reports = reports.filter(r => r.id !== id);
   saveLocalReports(reports);
   notifyUpdate('reports-updated');
 };
 
 export const archiveReportsByMonth = async (month: string, year: string, institutionName?: string) => {
-  await apiFetch('/api/reports/archive', {
-    method: 'POST',
-    body: JSON.stringify({ month, year, institutionName })
-  });
+  try {
+    await apiFetch('/api/reports/archive', {
+      method: 'POST',
+      body: JSON.stringify({ month, year, institutionName })
+    });
+  } catch (err) {
+    console.warn('Offline archiveReportsByMonth:', err);
+  }
 
   const archiveLabel = `${month}/${year}`;
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
 
   reports.forEach(r => {
     if (r.date && !r.deletedAt) {
@@ -915,7 +1158,7 @@ export const archiveReportsByMonth = async (month: string, year: string, institu
       const rMonth = parts[1];
 
       if (rYear === year && rMonth === month) {
-        if (!institutionName || institutionName === 'ALL' || r.institutionName === institutionName) {
+        if (!institutionName || institutionName === 'ALL' || (r.institutionName || '').trim().toLowerCase() === institutionName.trim().toLowerCase()) {
           r.archived = true;
           r.archiveMonth = archiveLabel;
           r.locked = true;
@@ -947,18 +1190,19 @@ export const getTransactions = async (institution?: string): Promise<DailyTransa
   let list = getLocalTransactions();
 
   if (institution && institution !== 'ALL') {
-    list = list.filter(t => t.institutionName === institution);
+    const target = institution.trim().toLowerCase();
+    list = list.filter(t => (t.institutionName || '').trim().toLowerCase() === target);
   }
 
   list = list.filter(t => !(t as any).deletedAt);
-  return list.sort((a, b) => b.date.localeCompare(a.date));
+  return list.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 };
 
 export const saveTransaction = async (tx: DailyTransaction) => {
   await ensureAdminMasterInDb();
 
   const txToSave: DailyTransaction = {
-    id: tx.id,
+    id: tx.id || crypto.randomUUID(),
     type: tx.type,
     date: tx.date,
     status: tx.status,
@@ -972,13 +1216,17 @@ export const saveTransaction = async (tx: DailyTransaction) => {
     createdAt: tx.createdAt || new Date().toISOString()
   };
 
-  await apiFetch('/api/transactions', {
-    method: 'POST',
-    body: JSON.stringify(txToSave)
-  });
+  try {
+    await apiFetch('/api/transactions', {
+      method: 'POST',
+      body: JSON.stringify(txToSave)
+    });
+  } catch (err) {
+    console.warn('Offline saveTransaction:', err);
+  }
 
   const txs = getLocalTransactions();
-  const idx = txs.findIndex(t => t.id === tx.id);
+  const idx = txs.findIndex(t => t.id === txToSave.id);
   if (idx > -1) {
     txs[idx] = txToSave;
   } else {
@@ -990,9 +1238,13 @@ export const saveTransaction = async (tx: DailyTransaction) => {
 };
 
 export const deleteTransaction = async (id: string) => {
-  await apiFetch(`/api/transactions/${id}`, {
-    method: 'DELETE'
-  });
+  try {
+    await apiFetch(`/api/transactions/${id}`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    console.warn('Offline deleteTransaction:', err);
+  }
 
   const txs = getLocalTransactions();
   const idx = txs.findIndex(t => t.id === id);
@@ -1015,13 +1267,17 @@ export const getDeletedTransactions = async (): Promise<DailyTransaction[]> => {
 
   const txs = getLocalTransactions();
   const deleted = txs.filter(t => !!(t as any).deletedAt);
-  return deleted.sort((a, b) => b.date.localeCompare(a.date));
+  return deleted.sort((a, b) => (b.date || '').localeCompare(a.date || ''));
 };
 
 export const restoreTransaction = async (id: string) => {
-  await apiFetch(`/api/transactions/${id}/restore`, {
-    method: 'POST'
-  });
+  try {
+    await apiFetch(`/api/transactions/${id}/restore`, {
+      method: 'POST'
+    });
+  } catch (err) {
+    console.warn('Offline restoreTransaction:', err);
+  }
 
   const txs = getLocalTransactions();
   const idx = txs.findIndex(t => t.id === id);
@@ -1033,9 +1289,13 @@ export const restoreTransaction = async (id: string) => {
 };
 
 export const deleteTransactionPermanently = async (id: string) => {
-  await apiFetch(`/api/transactions/${id}/permanent`, {
-    method: 'DELETE'
-  });
+  try {
+    await apiFetch(`/api/transactions/${id}/permanent`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    console.warn('Offline deleteTransactionPermanently:', err);
+  }
 
   let txs = getLocalTransactions();
   txs = txs.filter(t => t.id !== id);
@@ -1053,9 +1313,11 @@ export const getReceipts = async (institutionName?: string): Promise<ReceiptReco
   try {
     const apiRes = await apiFetch<ReceiptRecord[]>(`/api/receipts${query}`);
     if (apiRes && Array.isArray(apiRes)) {
-      try {
-        localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(apiRes));
-      } catch {}
+      if (!institutionName || institutionName === 'ALL') {
+        try {
+          localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(apiRes));
+        } catch {}
+      }
       return apiRes;
     }
   } catch (err) {
@@ -1066,9 +1328,10 @@ export const getReceipts = async (institutionName?: string): Promise<ReceiptReco
     const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
     let list: ReceiptRecord[] = data ? JSON.parse(data) : [];
     if (institutionName && institutionName !== 'ALL') {
-      list = list.filter(r => r.institutionName === institutionName);
+      const target = institutionName.trim().toLowerCase();
+      list = list.filter(r => (r.institutionName || '').trim().toLowerCase() === target);
     }
-    return list.sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+    return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
   } catch (e) {
     console.error("Erro ao carregar recibos:", e);
     return [];
@@ -1076,13 +1339,18 @@ export const getReceipts = async (institutionName?: string): Promise<ReceiptReco
 };
 
 export const saveReceipt = async (receipt: ReceiptRecord) => {
-  await apiFetch('/api/receipts', {
-    method: 'POST',
-    body: JSON.stringify(receipt)
-  });
+  try {
+    await apiFetch('/api/receipts', {
+      method: 'POST',
+      body: JSON.stringify(receipt)
+    });
+  } catch (err) {
+    console.warn('Offline saveReceipt:', err);
+  }
 
   try {
-    const list = await getReceipts();
+    const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
+    const list: ReceiptRecord[] = data ? JSON.parse(data) : [];
     const idx = list.findIndex(r => r.id === receipt.id);
     if (idx > -1) {
       list[idx] = receipt;
@@ -1098,12 +1366,17 @@ export const saveReceipt = async (receipt: ReceiptRecord) => {
 };
 
 export const deleteReceipt = async (id: string) => {
-  await apiFetch(`/api/receipts/${id}`, {
-    method: 'DELETE'
-  });
+  try {
+    await apiFetch(`/api/receipts/${id}`, {
+      method: 'DELETE'
+    });
+  } catch (err) {
+    console.warn('Offline deleteReceipt:', err);
+  }
 
   try {
-    const list = await getReceipts();
+    const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
+    const list: ReceiptRecord[] = data ? JSON.parse(data) : [];
     const filtered = list.filter(r => r.id !== id);
     localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(filtered));
     notifyUpdate('receipts-updated');
@@ -1115,7 +1388,7 @@ export const deleteReceipt = async (id: string) => {
 // ---------------- DATABASE SYNC & SEED UTILS ----------------
 export const syncAllLocalDataToDatabase = async () => {
   const users = getLocalUsers();
-  const reports = getLocalReports();
+  const reports = await getLocalReportsMerged();
   const transactions = getLocalTransactions();
   let receipts: ReceiptRecord[] = [];
   try {

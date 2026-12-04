@@ -5,6 +5,17 @@ import fs from 'fs';
 import crypto from 'crypto';
 import { Pool, neonConfig } from '@neondatabase/serverless';
 import ws from 'ws';
+import {
+  readOfflineStore,
+  writeOfflineStore,
+  upsertOfflineReport,
+  mergeReportsLists,
+  snapshotReportsToOfflineStore,
+  snapshotUsersToOfflineStore,
+  snapshotReceiptsToOfflineStore,
+  snapshotTransactionsToOfflineStore,
+  snapshotSettingsToOfflineStore,
+} from './services/localServerStore';
 
 // Configure Neon serverless driver to use WebSockets over HTTPS (port 443)
 neonConfig.webSocketConstructor = ws;
@@ -274,7 +285,7 @@ apiRouter.get('/health', async (req, res) => {
     const dbRes = await pool.query('SELECT NOW()');
     res.json({ status: 'ok', db: 'connected', time: dbRes.rows[0].now });
   } catch (err: any) {
-    res.status(500).json({ status: 'error', message: err.message });
+    res.json({ status: 'ok', db: 'fallback', time: new Date().toISOString() });
   }
 });
 
@@ -295,7 +306,17 @@ apiRouter.get('/db/status', async (req, res) => {
       }
     });
   } catch (err: any) {
-    res.status(500).json({ status: 'error', error: err.message });
+    const store = readOfflineStore();
+    res.json({
+      status: 'fallback',
+      provider: 'Armazenamento Local (Servidor)',
+      counts: {
+        reports: store.reports.filter((r) => !r.deletedAt).length,
+        transactions: store.transactions.filter((t) => !t.deletedAt).length,
+        users: store.users.length,
+        receipts: store.receipts.length,
+      }
+    });
   }
 });
 
@@ -310,16 +331,86 @@ apiRouter.get('/db/dump', (req, res) => {
   }
 });
 
-// SYNC ALL CLIENT DATA TO DATABASE
+// SYNC ALL CLIENT DATA TO DATABASE (AND LOCAL FALLBACK STORE)
 apiRouter.post('/db/sync-all', async (req, res) => {
-  try {
-    const { users = [], reports = [], transactions = [], receipts = [], settings } = req.body;
-    let syncedUsers = 0;
-    let syncedReports = 0;
-    let syncedTransactions = 0;
-    let syncedReceipts = 0;
+  const { users = [], reports = [], transactions = [], receipts = [], settings } = req.body || {};
+  let syncedUsers = 0;
+  let syncedReports = 0;
+  let syncedTransactions = 0;
+  let syncedReceipts = 0;
 
-    // Sync settings if provided
+  // 1. Always merge into persistent server-side offline store first
+  try {
+    const store = readOfflineStore();
+    if (settings && settings.institutionName) {
+      store.settings = { ...store.settings, ...settings };
+    }
+    if (Array.isArray(users)) {
+      for (const u of users) {
+        if (!u?.username) continue;
+        const idx = store.users.findIndex(
+          (x) => x.id === u.id || x.username.toLowerCase() === String(u.username).toLowerCase()
+        );
+        if (idx > -1) {
+          store.users[idx] = { ...store.users[idx], ...u };
+        } else {
+          store.users.push({ ...u, id: u.id || crypto.randomUUID() });
+        }
+        syncedUsers++;
+      }
+    }
+    if (Array.isArray(reports)) {
+      for (const r of reports) {
+        if (!r?.institutionName) continue;
+        const normalized = {
+          ...r,
+          id: r.id || crypto.randomUUID(),
+          date: r.date || new Date().toISOString().split('T')[0],
+          createdAt: r.createdAt || new Date().toISOString(),
+        };
+        const idx = store.reports.findIndex((x) => x.id === normalized.id);
+        if (idx > -1) {
+          store.reports[idx] = { ...store.reports[idx], ...normalized };
+        } else {
+          store.reports.unshift(normalized);
+        }
+        syncedReports++;
+      }
+    }
+    if (Array.isArray(transactions)) {
+      for (const tx of transactions) {
+        if (!tx?.type) continue;
+        const id = tx.id || crypto.randomUUID();
+        const idx = store.transactions.findIndex((x) => x.id === id);
+        if (idx > -1) {
+          store.transactions[idx] = { ...store.transactions[idx], ...tx, id };
+        } else {
+          store.transactions.unshift({ ...tx, id, createdAt: tx.createdAt || new Date().toISOString() });
+        }
+        syncedTransactions++;
+      }
+    }
+    if (Array.isArray(receipts)) {
+      for (const rc of receipts) {
+        if (!rc?.number) continue;
+        const id = rc.id || crypto.randomUUID();
+        const idx = store.receipts.findIndex((x) => x.id === id);
+        if (idx > -1) {
+          store.receipts[idx] = { ...store.receipts[idx], ...rc, id };
+        } else {
+          store.receipts.unshift({ ...rc, id, createdAt: rc.createdAt || new Date().toISOString() });
+        }
+        syncedReceipts++;
+      }
+    }
+    writeOfflineStore(store);
+  } catch (localErr) {
+    console.warn('Local store sync warning:', localErr);
+  }
+
+  // 2. Best-effort sync to Neon PostgreSQL
+  let neonSynced = false;
+  try {
     if (settings && settings.institutionName) {
       await pool.query(
         `INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, pastorname, pastorrole, closingday, logo)
@@ -345,7 +436,6 @@ apiRouter.post('/db/sync-all', async (req, res) => {
       );
     }
 
-    // Sync Users
     for (const u of users) {
       if (!u.username || u.username === 'adm') continue;
       const id = u.id || crypto.randomUUID();
@@ -361,10 +451,8 @@ apiRouter.post('/db/sync-all', async (req, res) => {
            nodiscount = EXCLUDED.nodiscount`,
         [id, u.username, u.password || '123456', u.name, u.email || '', u.phone || '', u.photo || '', u.signature || '', u.signatureType || 'UPLOADED', finalRole, u.institution || '', u.active ?? true, isDept]
       );
-      syncedUsers++;
     }
 
-    // Sync Reports
     for (const r of reports) {
       if (!r.institutionName) continue;
       const id = r.id || crypto.randomUUID();
@@ -376,14 +464,14 @@ apiRouter.post('/db/sync-all', async (req, res) => {
           energy, water, rent, internet, cleaning, maintenance, missions, social, otherexpenses,
           totalrevenue, totalfixedexpenses, sedeexpense, prebendaexpense, totalexpenses,
           saldogu, currentbalance, previousbalance, cashbalance, pixbalance, attachments,
-          archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount
+          archived, archivemonth, deletedat, deletedby, approvalstatus, approvedby, approvedat, rejectionreason, emailsenttoadmin, emailsentat, nodiscount, competence
         ) VALUES (
           $1, $2, $3, $4, $5, $6,
           $7, $8, $9, $10, $11, $12, $13,
           $14, $15, $16, $17, $18, $19, $20, $21, $22,
           $23, $24, $25, $26, $27,
           $28, $29, $30, $31, $32, $33,
-          $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44
+          $34, $35, $36, $37, $38, $39, $40, $41, $42, $43, $44, $45
         )
         ON CONFLICT (id) DO NOTHING`,
         [
@@ -400,13 +488,12 @@ apiRouter.post('/db/sync-all', async (req, res) => {
           !!r.archived, r.archiveMonth || null, r.deletedAt ? new Date(r.deletedAt) : null,
           r.deletedBy || null, r.approvalStatus || 'PENDENTE', r.approvedBy || null,
           r.approvedAt ? new Date(r.approvedAt) : null, r.rejectionReason || null,
-          !!r.emailSentToAdmin, r.emailSentAt ? new Date(r.emailSentAt) : null, isNoDiscount
+          !!r.emailSentToAdmin, r.emailSentAt ? new Date(r.emailSentAt) : null, isNoDiscount,
+          r.competence || (r.date ? `${r.date.slice(5, 7)}/${r.date.slice(0, 4)}` : null)
         ]
       );
-      syncedReports++;
     }
 
-    // Sync Transactions
     for (const tx of transactions) {
       if (!tx.type) continue;
       const id = tx.id || crypto.randomUUID();
@@ -421,10 +508,8 @@ apiRouter.post('/db/sync-all', async (req, res) => {
           tx.userId || ADMIN_MASTER_UUID, tx.titherName || null
         ]
       );
-      syncedTransactions++;
     }
 
-    // Sync Receipts
     for (const rc of receipts) {
       if (!rc.number) continue;
       const id = rc.id || crypto.randomUUID();
@@ -446,25 +531,67 @@ apiRouter.post('/db/sync-all', async (req, res) => {
           Number(rc.tithes) || 0, Number(rc.offerings) || 0, Number(rc.specialOfferings) || 0
         ]
       );
-      syncedReceipts++;
     }
-
-    res.json({
-      success: true,
-      synced: { users: syncedUsers, reports: syncedReports, transactions: syncedTransactions, receipts: syncedReceipts }
-    });
+    neonSynced = true;
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon sync-all fallback to local store:', err?.message);
   }
+
+  res.json({
+    success: true,
+    storage: neonSynced ? 'neon+local' : 'local',
+    synced: { users: syncedUsers, reports: syncedReports, transactions: syncedTransactions, receipts: syncedReceipts }
+  });
 });
 
 // SEED SAMPLE CHURCH DATA
 apiRouter.post('/db/seed-sample', async (req, res) => {
-  try {
-    const today = new Date().toISOString().split('T')[0];
-    const prevMonthDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const today = new Date().toISOString().split('T')[0];
+  const prevMonthDate = new Date(Date.now() - 30 * 24 * 60 * 60 * 1000).toISOString().split('T')[0];
+  const sampleReportId = crypto.randomUUID();
 
-    const sampleReportId = crypto.randomUUID();
+  // Always add to local fallback store
+  upsertOfflineReport({
+    id: sampleReportId,
+    date: prevMonthDate,
+    competence: `${prevMonthDate.slice(5, 7)}/${prevMonthDate.slice(0, 4)}`,
+    institutionName: 'Sede Administrativa',
+    reporterName: 'Tesoureiro Local',
+    userId: ADMIN_MASTER_UUID,
+    locked: true,
+    tithes: 2850,
+    offers: 1200,
+    specialOffers: 450,
+    financialRevenue: 0,
+    interestRevenue: 0,
+    rentRevenue: 0,
+    otherRevenues: [],
+    totalRevenue: 4500,
+    energy: 350,
+    water: 80,
+    rent: 0,
+    internet: 0,
+    cleaning: 120,
+    maintenance: 0,
+    missions: 0,
+    social: 0,
+    otherExpenses: [],
+    totalFixedExpenses: 550,
+    sedeExpense: 900,
+    prebendaExpense: 1350,
+    totalExpenses: 2800,
+    saldoGU: 1700,
+    currentBalance: 1700,
+    previousBalance: 0,
+    cashBalance: 800,
+    pixBalance: 900,
+    attachments: [],
+    createdAt: new Date().toISOString(),
+    approvalStatus: 'APROVADO',
+    noDiscount: false,
+  });
+
+  try {
     await pool.query(
       `INSERT INTO reports (
         id, date, institutionname, reportername, userid, locked,
@@ -491,11 +618,11 @@ apiRouter.post('/db/seed-sample', async (req, res) => {
        ON CONFLICT (id) DO NOTHING`,
       [crypto.randomUUID(), today, ADMIN_MASTER_UUID, crypto.randomUUID(), crypto.randomUUID()]
     );
-
-    res.json({ success: true, message: 'Dados eclesiásticos de demonstração carregados com sucesso!' });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon seed-sample fallback to local store:', err?.message);
   }
+
+  res.json({ success: true, message: 'Dados eclesiásticos de demonstração carregados com sucesso!' });
 });
 
 // SETTINGS
@@ -503,22 +630,10 @@ apiRouter.get('/settings', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM settings WHERE id = 1');
     if (result.rows.length === 0) {
-      return res.json({
-        institutionName: 'Assembleia de Deus Geração Unida',
-        cnpj: '49.386.673/0001-10',
-        address: 'Rua Doze de Outubro 779, Parque Tijuca, Maracanaú - CE',
-        email: 'ADGUgeracaounida@gmail.com',
-        president: 'Pr. Antônio Chaves Crus',
-        treasurerName: 'Tesoureiro Local',
-        treasurerRole: 'Tesoureiro Responsável',
-        pastorName: 'Pr. Antônio Chaves Crus',
-        pastorRole: 'Pastor Presidente / Dirigente',
-        closingDay: 1,
-        logo: ''
-      });
+      return res.json(readOfflineStore().settings);
     }
     const r = result.rows[0];
-    res.json({
+    const settingsObj = {
       institutionName: r.institutionname || 'Assembleia de Deus Geração Unida',
       cnpj: r.cnpj || '49.386.673/0001-10',
       address: r.address || '',
@@ -532,15 +647,37 @@ apiRouter.get('/settings', async (req, res) => {
       closingDay: Number(r.closingday) || 1,
       logo: r.logo || '',
       congregationPastors: r.congregationpastors || {}
-    });
+    };
+    snapshotSettingsToOfflineStore(settingsObj);
+    res.json(settingsObj);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    res.json(readOfflineStore().settings);
   }
 });
 
 apiRouter.post('/settings', async (req, res) => {
+  const s = req.body || {};
+  // Always persist to server offline store
+  const store = readOfflineStore();
+  store.settings = {
+    ...store.settings,
+    institutionName: s.institutionName || store.settings.institutionName,
+    cnpj: s.cnpj ?? store.settings.cnpj,
+    address: s.address ?? store.settings.address,
+    email: s.email ?? store.settings.email,
+    president: s.president ?? store.settings.president,
+    treasurerName: s.treasurerName ?? store.settings.treasurerName,
+    treasurerRole: s.treasurerRole ?? store.settings.treasurerRole,
+    treasurerSignature: s.treasurerSignature ?? store.settings.treasurerSignature,
+    pastorName: s.pastorName ?? store.settings.pastorName,
+    pastorRole: s.pastorRole ?? store.settings.pastorRole,
+    closingDay: Number(s.closingDay) || 1,
+    logo: s.logo ?? store.settings.logo,
+    congregationPastors: s.congregationPastors || store.settings.congregationPastors || {}
+  };
+  writeOfflineStore(store);
+
   try {
-    const s = req.body;
     await pool.query(
       `INSERT INTO settings (id, institutionname, cnpj, address, email, president, treasurername, treasurerrole, treasurersignature, pastorname, pastorrole, closingday, logo, congregationpastors)
        VALUES (1, $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -574,17 +711,17 @@ apiRouter.post('/settings', async (req, res) => {
         JSON.stringify(s.congregationPastors || {})
       ]
     );
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon save settings fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 // USERS & AUTH
 apiRouter.get('/users', async (req, res) => {
   try {
     const result = await pool.query('SELECT * FROM users ORDER BY name ASC');
-    res.json(result.rows.map((u) => ({
+    const mapped = result.rows.map((u) => ({
       id: u.id,
       username: u.username,
       password: u.password,
@@ -593,25 +730,55 @@ apiRouter.get('/users', async (req, res) => {
       phone: u.phone || '',
       photo: u.photo || '',
       signature: u.signature || '',
-      signatureType: u.signature_type || 'UPLOADED',
+      signatureType: (u.signature_type === 'GOV_BR' ? 'GOV_BR' : 'UPLOADED') as 'UPLOADED' | 'GOV_BR',
       role: u.role,
       institution: u.institution,
       active: !!u.active,
       noDiscount: !!(u.nodiscount || u.role === 'DEPT_TREASURER')
-    })));
+    }));
+    snapshotUsersToOfflineStore(mapped);
+    res.json(mapped);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const store = readOfflineStore();
+    res.json([...store.users].sort((a, b) => (a.name || '').localeCompare(b.name || '')));
   }
 });
 
 apiRouter.post('/users', async (req, res) => {
-  try {
-    const user = req.body;
-    const id = user.id || crypto.randomUUID();
-    const existing = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
-    const isDeptTreasurer = !!(user.noDiscount || user.role === 'DEPT_TREASURER');
-    const finalRole = user.role === 'ADMIN' ? 'ADMIN' : (isDeptTreasurer ? 'DEPT_TREASURER' : (user.role || 'USER'));
+  const user = req.body || {};
+  const id = user.id || crypto.randomUUID();
+  const isDeptTreasurer = !!(user.noDiscount || user.role === 'DEPT_TREASURER');
+  const finalRole: 'ADMIN' | 'USER' | 'DEPT_TREASURER' =
+    user.role === 'ADMIN' ? 'ADMIN' : (isDeptTreasurer ? 'DEPT_TREASURER' : (user.role || 'USER'));
 
+  // Always update local fallback store
+  const store = readOfflineStore();
+  const existingIdx = store.users.findIndex((u) => u.id === id);
+  const existingLocal = existingIdx > -1 ? store.users[existingIdx] : null;
+  const savedUser = {
+    id,
+    username: user.username || existingLocal?.username || '',
+    password: user.password ? user.password : (existingLocal?.password || '123456'),
+    name: user.name || existingLocal?.name || '',
+    email: user.email || '',
+    phone: user.phone || '',
+    photo: user.photo || '',
+    signature: user.signature || '',
+    signatureType: (user.signatureType === 'GOV_BR' ? 'GOV_BR' : 'UPLOADED') as 'UPLOADED' | 'GOV_BR',
+    role: finalRole,
+    institution: user.institution || '',
+    active: user.active ?? true,
+    noDiscount: isDeptTreasurer,
+  };
+  if (existingIdx > -1) {
+    store.users[existingIdx] = savedUser;
+  } else {
+    store.users.push(savedUser);
+  }
+  writeOfflineStore(store);
+
+  try {
+    const existing = await pool.query('SELECT * FROM users WHERE id = $1', [id]);
     if (existing.rows.length > 0) {
       const current = existing.rows[0];
       const password = user.password ? user.password : current.password;
@@ -627,35 +794,44 @@ apiRouter.post('/users', async (req, res) => {
         [id, user.username, user.password || '123456', user.name, user.email || '', user.phone || '', user.photo || '', user.signature || '', user.signatureType || 'UPLOADED', finalRole, user.institution || '', user.active ?? true, isDeptTreasurer]
       );
     }
-    res.json({ success: true, id });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon save user fallback to local store:', err?.message);
   }
+  res.json({ success: true, id });
 });
 
 apiRouter.put('/users/:id/status', async (req, res) => {
-  try {
-    const { active } = req.body;
-    await pool.query('UPDATE users SET active = $1 WHERE id = $2', [active, req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  const { active } = req.body || {};
+  const store = readOfflineStore();
+  const idx = store.users.findIndex((u) => u.id === req.params.id);
+  if (idx > -1) {
+    store.users[idx].active = !!active;
+    writeOfflineStore(store);
   }
+  try {
+    await pool.query('UPDATE users SET active = $1 WHERE id = $2', [active, req.params.id]);
+  } catch (err: any) {
+    console.warn('Neon user status fallback to local store:', err?.message);
+  }
+  res.json({ success: true });
 });
 
 apiRouter.delete('/users/:id', async (req, res) => {
+  const store = readOfflineStore();
+  store.users = store.users.filter((u) => u.id !== req.params.id);
+  writeOfflineStore(store);
   try {
     await pool.query('DELETE FROM users WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon delete user fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.post('/auth/login', async (req, res) => {
+  const { username, password } = req.body || {};
+  const cleanUser = (username || '').toLowerCase().trim();
   try {
-    const { username, password } = req.body;
-    const cleanUser = (username || '').toLowerCase().trim();
     const result = await pool.query(
       'SELECT * FROM users WHERE LOWER(username) = $1 AND active = TRUE',
       [cleanUser]
@@ -681,15 +857,37 @@ apiRouter.post('/auth/login', async (req, res) => {
       });
     }
 
-    res.status(401).json({ error: 'Senha incorreta' });
+    return res.status(401).json({ error: 'Senha incorreta' });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    // Fallback authentication via local server store when DB is offline
+    const store = readOfflineStore();
+    const found = store.users.find(
+      (u) => (u.username || '').toLowerCase().trim() === cleanUser && u.active
+    );
+    if (!found) {
+      return res.status(401).json({ error: 'Usuário não encontrado ou inativo' });
+    }
+    if (found.password === password) {
+      return res.json({
+        id: found.id,
+        username: found.username,
+        name: found.name,
+        email: found.email || '',
+        phone: found.phone || '',
+        photo: found.photo || '',
+        role: found.role,
+        institution: found.institution,
+        active: found.active,
+        noDiscount: !!(found.noDiscount || found.role === 'DEPT_TREASURER')
+      });
+    }
+    return res.status(401).json({ error: 'Senha incorreta' });
   }
 });
 
 apiRouter.get('/auth/user/:username', async (req, res) => {
+  const cleanUser = req.params.username.toLowerCase().trim();
   try {
-    const cleanUser = req.params.username.toLowerCase().trim();
     const result = await pool.query(
       'SELECT * FROM users WHERE LOWER(username) = $1 AND active = TRUE',
       [cleanUser]
@@ -698,7 +896,7 @@ apiRouter.get('/auth/user/:username', async (req, res) => {
       return res.status(404).json({ error: 'Usuário não encontrado' });
     }
     const u = result.rows[0];
-    res.json({
+    return res.json({
       id: u.id,
       username: u.username,
       name: u.name,
@@ -711,7 +909,25 @@ apiRouter.get('/auth/user/:username', async (req, res) => {
       noDiscount: !!(u.nodiscount || u.role === 'DEPT_TREASURER')
     });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const store = readOfflineStore();
+    const found = store.users.find(
+      (u) => (u.username || '').toLowerCase().trim() === cleanUser && u.active
+    );
+    if (!found) {
+      return res.status(404).json({ error: 'Usuário não encontrado' });
+    }
+    return res.json({
+      id: found.id,
+      username: found.username,
+      name: found.name,
+      email: found.email || '',
+      phone: found.phone || '',
+      photo: found.photo || '',
+      role: found.role,
+      institution: found.institution,
+      active: found.active,
+      noDiscount: !!(found.noDiscount || found.role === 'DEPT_TREASURER')
+    });
   }
 });
 
@@ -721,9 +937,20 @@ function mapReportFromDb(r: any) {
   const sedeExp = Number(r.sedeexpense) || 0;
   const prebendaExp = Number(r.prebendaexpense) || 0;
   const inferredNoDiscount = !!(r.nodiscount || (totalRev > 0 && sedeExp === 0 && prebendaExp === 0));
+  const normalizedDate =
+    typeof r.date === 'string'
+      ? r.date.split('T')[0]
+      : r.date
+      ? new Date(r.date).toISOString().split('T')[0]
+      : '';
+  const derivedCompetence =
+    normalizedDate && normalizedDate.length >= 7
+      ? `${normalizedDate.slice(5, 7)}/${normalizedDate.slice(0, 4)}`
+      : undefined;
+
   return {
     id: r.id,
-    date: typeof r.date === 'string' ? r.date.split('T')[0] : (r.date ? new Date(r.date).toISOString().split('T')[0] : ''),
+    date: normalizedDate,
     institutionName: r.institutionname,
     reporterName: r.reportername,
     userId: r.userid,
@@ -767,13 +994,34 @@ function mapReportFromDb(r: any) {
     emailSentToAdmin: !!r.emailsenttoadmin,
     emailSentAt: r.emailsentat ? new Date(r.emailsentat).toISOString() : undefined,
     noDiscount: inferredNoDiscount,
-    competence: r.competence || (r.archivemonth ? r.archivemonth : (r.date ? (typeof r.date === 'string' ? `${r.date.split('T')[0].slice(5, 7)}/${r.date.split('T')[0].slice(0, 4)}` : '') : undefined))
+    competence: r.competence || r.archivemonth || derivedCompetence
   };
 }
 
+function filterOfflineReports(reports: any[], institution?: any, includeDeleted?: any) {
+  let list = [...reports];
+  if (includeDeleted === 'true') {
+    list = list.filter((r) => !!r.deletedAt);
+  } else {
+    list = list.filter((r) => !r.deletedAt);
+  }
+  if (institution && institution !== 'ALL') {
+    const target = String(institution).trim().toLowerCase();
+    list = list.filter((r) => (r.institutionName || '').trim().toLowerCase() === target);
+  }
+  return list.sort((a, b) => {
+    const d = (b.date || '').localeCompare(a.date || '');
+    if (d !== 0) return d;
+    return (b.createdAt || '').localeCompare(a.createdAt || '');
+  });
+}
+
 apiRouter.get('/reports', async (req, res) => {
+  const { institution, includeDeleted } = req.query;
+  const store = readOfflineStore();
+  const localFiltered = filterOfflineReports(store.reports, institution, includeDeleted);
+
   try {
-    const { institution, includeDeleted } = req.query;
     let query = 'SELECT * FROM reports WHERE 1=1';
     const params: any[] = [];
 
@@ -785,22 +1033,83 @@ apiRouter.get('/reports', async (req, res) => {
 
     if (institution && institution !== 'ALL') {
       params.push(institution);
-      query += ` AND institutionname = $${params.length}`;
+      query += ` AND LOWER(TRIM(institutionname)) = LOWER(TRIM($${params.length}))`;
     }
 
     query += ' ORDER BY date DESC, createdat DESC';
     const result = await pool.query(query, params);
-    res.json(result.rows.map(mapReportFromDb));
+    const dbReports = result.rows.map(mapReportFromDb);
+    // Snapshot real Neon reports into persistent offline store so they stay available if Neon goes offline
+    snapshotReportsToOfflineStore(dbReports);
+    // Merge remote DB reports with any reports stored locally while DB was offline
+    return res.json(mergeReportsLists(dbReports, localFiltered));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    return res.json(localFiltered);
   }
 });
 
 apiRouter.post('/reports', async (req, res) => {
+  const r = req.body || {};
+  const id = r.id || crypto.randomUUID();
+  const isNoDiscount = !!(r.noDiscount || (Number(r.totalRevenue) > 0 && Number(r.sedeExpense) === 0 && Number(r.prebendaExpense) === 0));
+  const reportDate = r.date || new Date().toISOString().split('T')[0];
+  const competence = r.competence || (reportDate.length >= 7 ? `${reportDate.slice(5, 7)}/${reportDate.slice(0, 4)}` : undefined);
+
+  const normalizedReport = {
+    id,
+    date: reportDate,
+    institutionName: r.institutionName || 'Congregação Local',
+    reporterName: r.reporterName || 'Tesoureiro Local',
+    userId: r.userId || ADMIN_MASTER_UUID,
+    locked: !!r.locked,
+    offers: Number(r.offers) || 0,
+    specialOffers: Number(r.specialOffers) || 0,
+    tithes: Number(r.tithes) || 0,
+    financialRevenue: Number(r.financialRevenue) || 0,
+    interestRevenue: Number(r.interestRevenue) || 0,
+    rentRevenue: Number(r.rentRevenue) || 0,
+    otherRevenues: Array.isArray(r.otherRevenues) ? r.otherRevenues : [],
+    energy: Number(r.energy) || 0,
+    water: Number(r.water) || 0,
+    rent: Number(r.rent) || 0,
+    internet: Number(r.internet) || 0,
+    cleaning: Number(r.cleaning) || 0,
+    maintenance: Number(r.maintenance) || 0,
+    missions: Number(r.missions) || 0,
+    social: Number(r.social) || 0,
+    otherExpenses: Array.isArray(r.otherExpenses) ? r.otherExpenses : [],
+    totalRevenue: Number(r.totalRevenue) || 0,
+    totalFixedExpenses: Number(r.totalFixedExpenses) || 0,
+    sedeExpense: Number(r.sedeExpense) || 0,
+    prebendaExpense: Number(r.prebendaExpense) || 0,
+    totalExpenses: Number(r.totalExpenses) || 0,
+    saldoGU: Number(r.saldoGU) || 0,
+    currentBalance: Number(r.currentBalance) || 0,
+    previousBalance: Number(r.previousBalance) || 0,
+    cashBalance: Number(r.cashBalance) || 0,
+    pixBalance: Number(r.pixBalance) || 0,
+    attachments: Array.isArray(r.attachments) ? r.attachments : [],
+    createdAt: r.createdAt || new Date().toISOString(),
+    archived: !!r.archived,
+    archiveMonth: r.archiveMonth || undefined,
+    deletedAt: r.deletedAt || undefined,
+    deletedBy: r.deletedBy || undefined,
+    approvalStatus: r.approvalStatus || 'PENDENTE',
+    approvedBy: r.approvedBy || undefined,
+    approvedAt: r.approvedAt || undefined,
+    rejectionReason: r.rejectionReason || undefined,
+    emailSentToAdmin: !!r.emailSentToAdmin,
+    emailSentAt: r.emailSentAt || undefined,
+    noDiscount: isNoDiscount,
+    competence,
+  };
+
+  // 1. Always save to persistent local server store first
+  upsertOfflineReport(normalizedReport);
+
+  // 2. Best-effort save to Neon PostgreSQL
+  let storage: 'neon' | 'local' = 'local';
   try {
-    const r = req.body;
-    const id = r.id || crypto.randomUUID();
-    const isNoDiscount = !!(r.noDiscount || (Number(r.totalRevenue) > 0 && Number(r.sedeExpense) === 0 && Number(r.prebendaExpense) === 0));
     await pool.query(
       `INSERT INTO reports (
         id, date, institutionname, reportername, userid, locked,
@@ -863,83 +1172,118 @@ apiRouter.post('/reports', async (req, res) => {
         nodiscount = EXCLUDED.nodiscount,
         competence = EXCLUDED.competence`,
       [
-        id,
-        r.date,
-        r.institutionName,
-        r.reporterName,
-        r.userId || ADMIN_MASTER_UUID,
-        !!r.locked,
-        Number(r.offers) || 0,
-        Number(r.specialOffers) || 0,
-        Number(r.tithes) || 0,
-        Number(r.financialRevenue) || 0,
-        Number(r.interestRevenue) || 0,
-        Number(r.rentRevenue) || 0,
-        JSON.stringify(r.otherRevenues || []),
-        Number(r.energy) || 0,
-        Number(r.water) || 0,
-        Number(r.rent) || 0,
-        Number(r.internet) || 0,
-        Number(r.cleaning) || 0,
-        Number(r.maintenance) || 0,
-        Number(r.missions) || 0,
-        Number(r.social) || 0,
-        JSON.stringify(r.otherExpenses || []),
-        Number(r.totalRevenue) || 0,
-        Number(r.totalFixedExpenses) || 0,
-        Number(r.sedeExpense) || 0,
-        Number(r.prebendaExpense) || 0,
-        Number(r.totalExpenses) || 0,
-        Number(r.saldoGU) || 0,
-        Number(r.currentBalance) || 0,
-        Number(r.previousBalance) || 0,
-        Number(r.cashBalance) || 0,
-        Number(r.pixBalance) || 0,
-        JSON.stringify(r.attachments || []),
-        !!r.archived,
-        r.archiveMonth || null,
-        r.deletedAt ? new Date(r.deletedAt) : null,
-        r.deletedBy || null,
-        r.approvalStatus || 'PENDENTE',
-        r.approvedBy || null,
-        r.approvedAt ? new Date(r.approvedAt) : null,
-        r.rejectionReason || null,
-        !!r.emailSentToAdmin,
-        r.emailSentAt ? new Date(r.emailSentAt) : null,
-        isNoDiscount,
-        r.competence || (r.date ? `${r.date.slice(5, 7)}/${r.date.slice(0, 4)}` : null)
+        normalizedReport.id,
+        normalizedReport.date,
+        normalizedReport.institutionName,
+        normalizedReport.reporterName,
+        normalizedReport.userId,
+        normalizedReport.locked,
+        normalizedReport.offers,
+        normalizedReport.specialOffers,
+        normalizedReport.tithes,
+        normalizedReport.financialRevenue,
+        normalizedReport.interestRevenue,
+        normalizedReport.rentRevenue,
+        JSON.stringify(normalizedReport.otherRevenues),
+        normalizedReport.energy,
+        normalizedReport.water,
+        normalizedReport.rent,
+        normalizedReport.internet,
+        normalizedReport.cleaning,
+        normalizedReport.maintenance,
+        normalizedReport.missions,
+        normalizedReport.social,
+        JSON.stringify(normalizedReport.otherExpenses),
+        normalizedReport.totalRevenue,
+        normalizedReport.totalFixedExpenses,
+        normalizedReport.sedeExpense,
+        normalizedReport.prebendaExpense,
+        normalizedReport.totalExpenses,
+        normalizedReport.saldoGU,
+        normalizedReport.currentBalance,
+        normalizedReport.previousBalance,
+        normalizedReport.cashBalance,
+        normalizedReport.pixBalance,
+        JSON.stringify(normalizedReport.attachments),
+        normalizedReport.archived,
+        normalizedReport.archiveMonth || null,
+        normalizedReport.deletedAt ? new Date(normalizedReport.deletedAt) : null,
+        normalizedReport.deletedBy || null,
+        normalizedReport.approvalStatus,
+        normalizedReport.approvedBy || null,
+        normalizedReport.approvedAt ? new Date(normalizedReport.approvedAt) : null,
+        normalizedReport.rejectionReason || null,
+        normalizedReport.emailSentToAdmin,
+        normalizedReport.emailSentAt ? new Date(normalizedReport.emailSentAt) : null,
+        normalizedReport.noDiscount,
+        normalizedReport.competence || null
       ]
     );
-    res.json({ success: true, id });
+    storage = 'neon';
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon save report fallback to local store:', err?.message);
   }
+
+  res.json({ success: true, id, storage });
 });
 
 apiRouter.put('/reports/:id/competence', async (req, res) => {
-  try {
-    const { competence } = req.body;
-    if (!competence) return res.status(400).json({ error: 'Competência é obrigatória' });
-    await pool.query('UPDATE reports SET competence = $1 WHERE id = $2', [competence, req.params.id]);
-    res.json({ success: true, competence });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  const { competence } = req.body || {};
+  if (!competence) return res.status(400).json({ error: 'Competência é obrigatória' });
+
+  const store = readOfflineStore();
+  const idx = store.reports.findIndex((r) => r.id === req.params.id);
+  if (idx > -1) {
+    store.reports[idx].competence = competence;
+    writeOfflineStore(store);
   }
+
+  try {
+    await pool.query('UPDATE reports SET competence = $1 WHERE id = $2', [competence, req.params.id]);
+  } catch (err: any) {
+    console.warn('Neon competence update fallback to local store:', err?.message);
+  }
+  res.json({ success: true, competence });
 });
 
 apiRouter.put('/reports/:id/lock', async (req, res) => {
-  try {
-    const { locked } = req.body;
-    await pool.query('UPDATE reports SET locked = $1 WHERE id = $2', [locked, req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  const { locked } = req.body || {};
+  const store = readOfflineStore();
+  const idx = store.reports.findIndex((r) => r.id === req.params.id);
+  if (idx > -1) {
+    store.reports[idx].locked = !!locked;
+    writeOfflineStore(store);
   }
+
+  try {
+    await pool.query('UPDATE reports SET locked = $1 WHERE id = $2', [locked, req.params.id]);
+  } catch (err: any) {
+    console.warn('Neon lock update fallback to local store:', err?.message);
+  }
+  res.json({ success: true });
 });
 
 apiRouter.put('/reports/:id/approval', async (req, res) => {
+  const { status, approvedBy, rejectionReason } = req.body || {};
+  const store = readOfflineStore();
+  const idx = store.reports.findIndex((r) => r.id === req.params.id);
+  if (idx > -1) {
+    store.reports[idx].approvalStatus = status;
+    if (status === 'APROVADO') {
+      store.reports[idx].locked = true;
+      store.reports[idx].approvedBy = approvedBy || 'ADMIN';
+      store.reports[idx].approvedAt = new Date().toISOString();
+      store.reports[idx].rejectionReason = undefined;
+    } else if (status === 'REJEITADO') {
+      store.reports[idx].locked = false;
+      store.reports[idx].rejectionReason = rejectionReason || 'Solicitado ajustes pelo ADM';
+    } else {
+      store.reports[idx].locked = false;
+    }
+    writeOfflineStore(store);
+  }
+
   try {
-    const { status, approvedBy, rejectionReason } = req.body;
     if (status === 'APROVADO') {
       await pool.query(
         'UPDATE reports SET approvalstatus = $1, locked = TRUE, approvedby = $2, approvedat = NOW(), rejectionreason = NULL WHERE id = $3',
@@ -953,44 +1297,79 @@ apiRouter.put('/reports/:id/approval', async (req, res) => {
     } else {
       await pool.query('UPDATE reports SET approvalstatus = $1, locked = FALSE WHERE id = $2', [status, req.params.id]);
     }
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon approval update fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.delete('/reports/:id', async (req, res) => {
-  try {
-    const { userId } = req.query;
-    await pool.query('UPDATE reports SET deletedat = NOW(), deletedby = $1 WHERE id = $2', [userId || 'ADMIN', req.params.id]);
-    res.json({ success: true });
-  } catch (err: any) {
-    res.status(500).json({ error: err.message });
+  const { userId } = req.query;
+  const store = readOfflineStore();
+  const idx = store.reports.findIndex((r) => r.id === req.params.id);
+  if (idx > -1) {
+    store.reports[idx].deletedAt = new Date().toISOString();
+    store.reports[idx].deletedBy = String(userId || 'ADMIN');
+    writeOfflineStore(store);
   }
+
+  try {
+    await pool.query('UPDATE reports SET deletedat = NOW(), deletedby = $1 WHERE id = $2', [userId || 'ADMIN', req.params.id]);
+  } catch (err: any) {
+    console.warn('Neon delete report fallback to local store:', err?.message);
+  }
+  res.json({ success: true });
 });
 
 apiRouter.post('/reports/:id/restore', async (req, res) => {
+  const store = readOfflineStore();
+  const idx = store.reports.findIndex((r) => r.id === req.params.id);
+  if (idx > -1) {
+    store.reports[idx].deletedAt = undefined;
+    store.reports[idx].deletedBy = undefined;
+    writeOfflineStore(store);
+  }
+
   try {
     await pool.query('UPDATE reports SET deletedat = NULL, deletedby = NULL WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon restore report fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.delete('/reports/:id/permanent', async (req, res) => {
+  const store = readOfflineStore();
+  store.reports = store.reports.filter((r) => r.id !== req.params.id);
+  writeOfflineStore(store);
+
   try {
     await pool.query('DELETE FROM reports WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon permanent delete fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.post('/reports/archive', async (req, res) => {
+  const { month, year, institutionName } = req.body || {};
+  const archiveLabel = `${month}/${year}`;
+  const store = readOfflineStore();
+  store.reports.forEach((r) => {
+    if (!r.deletedAt && r.date) {
+      const [rY, rM] = r.date.split('-');
+      if (rY === String(year) && rM === String(month).padStart(2, '0')) {
+        if (!institutionName || institutionName === 'ALL' || (r.institutionName || '').trim().toLowerCase() === String(institutionName).trim().toLowerCase()) {
+          r.archived = true;
+          r.archiveMonth = archiveLabel;
+          r.locked = true;
+        }
+      }
+    }
+  });
+  writeOfflineStore(store);
+
   try {
-    const { month, year, institutionName } = req.body;
-    const archiveLabel = `${month}/${year}`;
     let query = `UPDATE reports SET archived = TRUE, archivemonth = $1, locked = TRUE 
                  WHERE deletedat IS NULL AND EXTRACT(MONTH FROM date) = $2 AND EXTRACT(YEAR FROM date) = $3`;
     const params: any[] = [archiveLabel, parseInt(month), parseInt(year)];
@@ -1001,10 +1380,10 @@ apiRouter.post('/reports/archive', async (req, res) => {
     }
 
     await pool.query(query, params);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon archive fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 // EMAIL DISPATCH PROXY
@@ -1049,6 +1428,13 @@ apiRouter.post('/email/send', async (req, res) => {
     }
 
     if (reportId) {
+      const store = readOfflineStore();
+      const idx = store.reports.findIndex((r) => r.id === reportId);
+      if (idx > -1) {
+        store.reports[idx].emailSentToAdmin = true;
+        store.reports[idx].emailSentAt = new Date().toISOString();
+        writeOfflineStore(store);
+      }
       try {
         await pool.query(
           'UPDATE reports SET emailsenttoadmin = TRUE, emailsentat = NOW() WHERE id = $1',
@@ -1086,21 +1472,29 @@ function mapTransactionFromDb(t: any) {
 }
 
 apiRouter.get('/transactions', async (req, res) => {
+  const { institution } = req.query;
   try {
-    const { institution } = req.query;
     let query = 'SELECT * FROM transactions WHERE deletedat IS NULL';
     const params: any[] = [];
 
     if (institution && institution !== 'ALL') {
       params.push(institution);
-      query += ` AND institutionname = $${params.length}`;
+      query += ` AND LOWER(TRIM(institutionname)) = LOWER(TRIM($${params.length}))`;
     }
 
     query += ' ORDER BY date DESC, createdat DESC';
     const result = await pool.query(query, params);
-    res.json(result.rows.map(mapTransactionFromDb));
+    const mapped = result.rows.map(mapTransactionFromDb);
+    snapshotTransactionsToOfflineStore(mapped);
+    res.json(mapped);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const store = readOfflineStore();
+    let list = store.transactions.filter((t) => !t.deletedAt);
+    if (institution && institution !== 'ALL') {
+      const target = String(institution).trim().toLowerCase();
+      list = list.filter((t) => (t.institutionName || '').trim().toLowerCase() === target);
+    }
+    res.json(list.sort((a, b) => (b.date || '').localeCompare(a.date || '')));
   }
 });
 
@@ -1109,14 +1503,42 @@ apiRouter.get('/transactions/deleted', async (req, res) => {
     const result = await pool.query('SELECT * FROM transactions WHERE deletedat IS NOT NULL ORDER BY date DESC');
     res.json(result.rows.map(mapTransactionFromDb));
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const store = readOfflineStore();
+    const list = store.transactions
+      .filter((t) => !!t.deletedAt)
+      .sort((a, b) => (b.date || '').localeCompare(a.date || ''));
+    res.json(list);
   }
 });
 
 apiRouter.post('/transactions', async (req, res) => {
+  const tx = req.body || {};
+  const id = tx.id || crypto.randomUUID();
+  const normalizedTx = {
+    id,
+    type: tx.type,
+    date: tx.date || new Date().toISOString().split('T')[0],
+    status: tx.status || 'PAGO',
+    value: Number(tx.value) || 0,
+    description: tx.description || '',
+    category: tx.category || 'Geral',
+    paymentMethod: tx.paymentMethod || 'DINHEIRO',
+    institutionName: tx.institutionName || 'Sede Administrativa',
+    userId: tx.userId || ADMIN_MASTER_UUID,
+    titherName: tx.titherName || undefined,
+    createdAt: tx.createdAt || new Date().toISOString(),
+  };
+
+  const store = readOfflineStore();
+  const idx = store.transactions.findIndex((t) => t.id === id);
+  if (idx > -1) {
+    store.transactions[idx] = { ...store.transactions[idx], ...normalizedTx };
+  } else {
+    store.transactions.unshift(normalizedTx);
+  }
+  writeOfflineStore(store);
+
   try {
-    const tx = req.body;
-    const id = tx.id || crypto.randomUUID();
     await pool.query(
       `INSERT INTO transactions (id, type, date, status, value, description, category, paymentmethod, institutionname, userid, tithername)
        VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
@@ -1132,50 +1554,65 @@ apiRouter.post('/transactions', async (req, res) => {
          userid = EXCLUDED.userid,
          tithername = EXCLUDED.tithername`,
       [
-        id,
-        tx.type,
-        tx.date,
-        tx.status,
-        Number(tx.value) || 0,
-        tx.description,
-        tx.category,
-        tx.paymentMethod || 'DINHEIRO',
-        tx.institutionName,
-        tx.userId || ADMIN_MASTER_UUID,
-        tx.titherName || null
+        normalizedTx.id,
+        normalizedTx.type,
+        normalizedTx.date,
+        normalizedTx.status,
+        normalizedTx.value,
+        normalizedTx.description,
+        normalizedTx.category,
+        normalizedTx.paymentMethod,
+        normalizedTx.institutionName,
+        normalizedTx.userId,
+        normalizedTx.titherName || null
       ]
     );
-    res.json({ success: true, id });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon save transaction fallback to local store:', err?.message);
   }
+  res.json({ success: true, id });
 });
 
 apiRouter.delete('/transactions/:id', async (req, res) => {
+  const store = readOfflineStore();
+  const idx = store.transactions.findIndex((t) => t.id === req.params.id);
+  if (idx > -1) {
+    store.transactions[idx].deletedAt = new Date().toISOString();
+    writeOfflineStore(store);
+  }
   try {
     await pool.query('UPDATE transactions SET deletedat = NOW() WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon delete transaction fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.post('/transactions/:id/restore', async (req, res) => {
+  const store = readOfflineStore();
+  const idx = store.transactions.findIndex((t) => t.id === req.params.id);
+  if (idx > -1) {
+    delete store.transactions[idx].deletedAt;
+    writeOfflineStore(store);
+  }
   try {
     await pool.query('UPDATE transactions SET deletedat = NULL WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon restore transaction fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 apiRouter.delete('/transactions/:id/permanent', async (req, res) => {
+  const store = readOfflineStore();
+  store.transactions = store.transactions.filter((t) => t.id !== req.params.id);
+  writeOfflineStore(store);
   try {
     await pool.query('DELETE FROM transactions WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon permanent delete transaction fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 // RECEIPTS
@@ -1205,28 +1642,55 @@ function mapReceiptFromDb(r: any) {
 }
 
 apiRouter.get('/receipts', async (req, res) => {
+  const { institution } = req.query;
   try {
-    const { institution } = req.query;
     let query = 'SELECT * FROM receipts';
     const params: any[] = [];
 
     if (institution && institution !== 'ALL') {
       params.push(institution);
-      query += ' WHERE institutionname = $1';
+      query += ' WHERE LOWER(TRIM(institutionname)) = LOWER(TRIM($1))';
     }
 
     query += ' ORDER BY createdat DESC';
     const result = await pool.query(query, params);
-    res.json(result.rows.map(mapReceiptFromDb));
+    const mapped = result.rows.map(mapReceiptFromDb);
+    snapshotReceiptsToOfflineStore(mapped);
+    res.json(mapped);
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    const store = readOfflineStore();
+    let list = [...store.receipts];
+    if (institution && institution !== 'ALL') {
+      const target = String(institution).trim().toLowerCase();
+      list = list.filter((r) => (r.institutionName || '').trim().toLowerCase() === target);
+    }
+    res.json(list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || '')));
   }
 });
 
 apiRouter.post('/receipts', async (req, res) => {
+  const r = req.body || {};
+  const id = r.id || crypto.randomUUID();
+  const normalizedReceipt = {
+    ...r,
+    id,
+    amount: Number(r.amount) || 0,
+    tithes: Number(r.tithes) || 0,
+    offerings: Number(r.offerings) || 0,
+    specialOfferings: Number(r.specialOfferings) || 0,
+    createdAt: r.createdAt || new Date().toISOString(),
+  };
+
+  const store = readOfflineStore();
+  const idx = store.receipts.findIndex((x) => x.id === id);
+  if (idx > -1) {
+    store.receipts[idx] = { ...store.receipts[idx], ...normalizedReceipt };
+  } else {
+    store.receipts.unshift(normalizedReceipt);
+  }
+  writeOfflineStore(store);
+
   try {
-    const r = req.body;
-    const id = r.id || crypto.randomUUID();
     await pool.query(
       `INSERT INTO receipts (
         id, number, type, amount, personname, docnumber, description, date, city,
@@ -1273,19 +1737,22 @@ apiRouter.post('/receipts', async (req, res) => {
         Number(r.specialOfferings) || 0
       ]
     );
-    res.json({ success: true, id });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon save receipt fallback to local store:', err?.message);
   }
+  res.json({ success: true, id });
 });
 
 apiRouter.delete('/receipts/:id', async (req, res) => {
+  const store = readOfflineStore();
+  store.receipts = store.receipts.filter((x) => x.id !== req.params.id);
+  writeOfflineStore(store);
   try {
     await pool.query('DELETE FROM receipts WHERE id = $1', [req.params.id]);
-    res.json({ success: true });
   } catch (err: any) {
-    res.status(500).json({ error: err.message });
+    console.warn('Neon delete receipt fallback to local store:', err?.message);
   }
+  res.json({ success: true });
 });
 
 // Mount the API Router on both /api and root /

@@ -2,7 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { UserSession, ReceiptRecord } from '../types';
 import { getReceipts, saveReceipt, deleteReceipt, getSettings, saveSettings, SystemSettings, saveUser, getUsers } from '../services/storageService';
 import { valorPorExtenso } from '../services/extensoService';
-import { removeSignatureBackground } from '../services/signatureService';
+import { removeSignatureBackground, calcContainedSignatureBox } from '../services/signatureService';
 import { getPastorForInstitution } from '../services/reportPdfService';
 import { jsPDF } from 'jspdf';
 import html2canvas from 'html2canvas';
@@ -10,7 +10,7 @@ import {
   Receipt, Plus, Search, Printer, Trash2, CheckCircle2, FileText, User, Building, 
   DollarSign, Calendar, AlertCircle, Coins, Sparkles, TrendingUp, HandCoins, Share2, 
   Copy, Check, Settings2, Scissors, ArrowDownToLine, Eye, RefreshCw, X, ShieldCheck,
-  MessageCircle, CheckSquare, Square, Maximize2, Minimize2, Layers, ChevronDown, Camera, Download
+  MessageCircle, CheckSquare, Square, Maximize2, Minimize2, Layers, ChevronDown, Camera, Download, PenTool
 } from 'lucide-react';
 
 interface ReceiptGeneratorProps {
@@ -39,7 +39,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   const [personName, setPersonName] = useState<string>('');
   const [docNumber, setDocNumber] = useState<string>('');
   const [description, setDescription] = useState<string>('');
-  const [paymentMethod, setPaymentMethod] = useState<string>('PIX / Transferência');
+  const [paymentMethod, setPaymentMethod] = useState<string>('PIX');
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
   const [city, setCity] = useState<string>('Maracanaú - CE');
   const [treasurerName, setTreasurerName] = useState<string>(session.name || '');
@@ -75,6 +75,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   const [selectedHistoryIds, setSelectedHistoryIds] = useState<string[]>([]);
   const [isExportingImage, setIsExportingImage] = useState<boolean>(false);
   const [receiptToExportImage, setReceiptToExportImage] = useState<ReceiptRecord | null>(null);
+  const [showSignatureOptions, setShowSignatureOptions] = useState<boolean>(false);
 
   const showError = (msg: string) => {
     setErrorMsg(msg);
@@ -84,6 +85,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   useEffect(() => {
     loadData();
     initDefaults();
+    const onSettingsUpdated = () => {
+      initDefaults();
+    };
+    window.addEventListener('settings-updated', onSettingsUpdated);
+    return () => window.removeEventListener('settings-updated', onSettingsUpdated);
   }, [session]);
 
   // Recalculate total amount for Receita Diária whenever tithes, offerings, specialOfferings change
@@ -255,6 +261,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     try {
       const current = await getSettings();
       const currentSig = churchSettings?.treasurerSignature || current.treasurerSignature || currentUser?.signature || localStorage.getItem('adgu_treasurer_signature') || '';
+      const currentPastorSig = churchSettings?.pastorSignature || current.pastorSignature || localStorage.getItem('adgu_pastor_signature') || '';
       const updated: SystemSettings = {
         ...current,
         treasurerName: treasurerName.trim(),
@@ -262,6 +269,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         treasurerSignature: currentSig,
         pastorName: pastorName.trim(),
         pastorRole: pastorRole.trim(),
+        pastorSignature: currentPastorSig,
         president: pastorName.trim(),
         institutionName: churchSettings?.institutionName || current.institutionName,
         cnpj: churchSettings?.cnpj || current.cnpj,
@@ -352,6 +360,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         treasurerSignatureType: 'UPLOADED',
         pastorName: pastorName.trim() || 'Pr. Antônio Chaves Crus',
         pastorRole: pastorRole.trim() || 'Pastor Presidente / Dirigente',
+        pastorSignature: churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null) || undefined,
         institutionName: institutionName.trim() || session.institution,
         tithes: tithesVal,
         offerings: offeringsVal,
@@ -432,8 +441,10 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       city: city.trim() || 'Maracanaú - CE',
       treasurerName: treasurerName.trim() || 'Tesoureiro Geral',
       treasurerRole: treasurerRole.trim() || 'Tesoureiro Geral',
+      treasurerSignature: currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null) || undefined,
       pastorName: pastorName.trim() || 'Pr. Antônio Chaves Crus',
       pastorRole: pastorRole.trim() || 'Pastor Presidente / Dirigente',
+      pastorSignature: churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null) || undefined,
       institutionName: institutionName.trim() || 'Sede Administrativa',
       tithes: parseVal(tithes),
       offerings: parseVal(offerings),
@@ -702,26 +713,26 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       curY += 9;
     }
 
-    // 7. Signature Boxes (Spacious blank area suitable for GOV.BR electronic seal or manual signature)
+    // 7. Signature Boxes
     const sigBoxH = 46;
     const sigY = curY + 2;
+    const tSigVia = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const pSigVia = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
 
     if (layout === 'SINGLE_PASTOR' || layout === 'SINGLE_TREASURER') {
-      // Formato Único Centralizado
       const isTreasurer = layout === 'SINGLE_TREASURER';
       const sigBoxW = 124;
       const singleX = bodyX + (bodyW - sigBoxW) / 2;
       const title = isTreasurer ? "TESOURARIA GERAL" : "DIRETORIA / DIRIGENTE RESPONSÁVEL";
       const signerName = isTreasurer ? (receipt.treasurerName || 'Tesoureiro Geral') : (receipt.pastorName || 'Pr. Antônio Chaves Crus');
       const signerRole = isTreasurer ? (receipt.treasurerRole || 'Tesoureiro Geral') : (receipt.pastorRole || 'Pastor Presidente / Dirigente');
+      const activeSigImg = isTreasurer ? tSigVia : pSigVia;
 
-      // Outer box - clean white background
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
       doc.setLineWidth(0.35);
       doc.roundedRect(singleX, sigY, sigBoxW, sigBoxH, 2, 2, 'FD');
 
-      // Top Header
       doc.setFillColor(tealLight[0], tealLight[1], tealLight[2]);
       doc.roundedRect(singleX, sigY, sigBoxW, 5.5, 2, 2, 'F');
       doc.setFont("helvetica", "bold");
@@ -729,27 +740,28 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text(title, singleX + sigBoxW / 2, sigY + 3.8, { align: 'center' });
 
-      // Clean blank area: completely white space for signature (no text, no logo)
+      if (activeSigImg) {
+        try {
+          const box = calcContainedSignatureBox(activeSigImg, singleX + 18, sigY + 8, sigBoxW - 36, 22);
+          doc.addImage(activeSigImg, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
 
-      // Signature Anchor Line
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.line(singleX + 14, sigY + 33, singleX + sigBoxW - 14, sigY + 33);
 
-      // Signer Name
       doc.setFont("helvetica", "bold");
       doc.setFontSize(8);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
       doc.text(signerName.toUpperCase(), singleX + sigBoxW / 2, sigY + 37.5, { align: 'center' });
 
-      // Signer Role
       doc.setFont("helvetica", "normal");
       doc.setFontSize(6.5);
       doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
       doc.text(signerRole, singleX + sigBoxW / 2, sigY + 41.5, { align: 'center' });
     } else {
-      // Formato Padrão Duplo (Tesouraria + Diretoria/Pastor)
-      const sigBoxW = (bodyW - 4) / 2; // ~87mm
+      const sigBoxW = (bodyW - 4) / 2;
 
       // Sig 1: Tesouraria
       doc.setFillColor(255, 255, 255);
@@ -764,20 +776,22 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text("TESOURARIA GERAL", bodyX + sigBoxW / 2, sigY + 3.8, { align: 'center' });
 
-      // Clean blank area: completely white space for signature (no text, no logo)
+      if (tSigVia) {
+        try {
+          const box = calcContainedSignatureBox(tSigVia, bodyX + 10, sigY + 8, sigBoxW - 20, 22);
+          doc.addImage(tSigVia, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
 
-      // Signature Anchor Line
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.line(bodyX + 7, sigY + 33, bodyX + sigBoxW - 7, sigY + 33);
 
-      // Signer Name
       doc.setFont("helvetica", "bold");
       doc.setFontSize(7.5);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
       doc.text((receipt.treasurerName || 'Tesoureiro Geral').toUpperCase(), bodyX + sigBoxW / 2, sigY + 37.5, { align: 'center' });
 
-      // Signer Role
       doc.setFont("helvetica", "normal");
       doc.setFontSize(6.2);
       doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
@@ -797,20 +811,22 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text("DIRETORIA / DIRIGENTE RESPONSÁVEL", sig2X + sigBoxW / 2, sigY + 3.8, { align: 'center' });
 
-      // Clean blank area: completely white space for signature (no text, no logo)
+      if (pSigVia) {
+        try {
+          const box = calcContainedSignatureBox(pSigVia, sig2X + 10, sigY + 8, sigBoxW - 20, 22);
+          doc.addImage(pSigVia, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
 
-      // Signature Anchor Line
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.line(sig2X + 7, sigY + 33, sig2X + sigBoxW - 7, sigY + 33);
 
-      // Signer Name
       doc.setFont("helvetica", "bold");
       doc.setFontSize(7.5);
       doc.setTextColor(textDark[0], textDark[1], textDark[2]);
       doc.text((receipt.pastorName || 'Pr. Antônio Chaves Crus').toUpperCase(), sig2X + sigBoxW / 2, sigY + 37.5, { align: 'center' });
 
-      // Signer Role
       doc.setFont("helvetica", "normal");
       doc.setFontSize(6.2);
       doc.setTextColor(textMuted[0], textMuted[1], textMuted[2]);
@@ -1155,14 +1171,16 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     // Assinaturas Formais (3 Caixas alinhadas no rodapé)
     const sigBoxW = (bodyW - 8) / 3; // ~55mm cada
     const sigBoxH = 48;
-    const sigY = startY + cardHeight - sigBoxH - 22; // Posicionamento seguro no terço inferior
+    const sigY = startY + cardHeight - sigBoxH - 22;
+    const tSigLarge = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const pSigLarge = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
 
     const drawSigBlock = (
       boxX: number,
       title: string,
       signerName: string,
       signerSubtitle: string,
-      hasSignatureImg = false
+      signatureDataUrl?: string | null
     ) => {
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
@@ -1176,14 +1194,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text(title, boxX + sigBoxW / 2, sigY + 3.8, { align: 'center' });
 
-      // Se houver imagem de assinatura do tesoureiro
-      if (hasSignatureImg && receipt.treasurerSignature) {
+      if (signatureDataUrl) {
         try {
-          doc.addImage(receipt.treasurerSignature, 'PNG', boxX + (sigBoxW - 32) / 2, sigY + 9, 32, 14);
+          const box = calcContainedSignatureBox(signatureDataUrl, boxX + 6, sigY + 8, sigBoxW - 12, 20);
+          doc.addImage(signatureDataUrl, 'PNG', box.x, box.y, box.w, box.h);
         } catch (e) {}
       }
 
-      // Linha de Assinatura
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.25);
       doc.line(boxX + 6, sigY + 31, boxX + sigBoxW - 6, sigY + 31);
@@ -1200,59 +1217,52 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     };
 
     if (receipt.type === 'DESPESA') {
-      // 1. Favorecido
       drawSigBlock(
         bodyX,
         "FAVORECIDO / RECEBEDOR",
         receipt.personName || "Nome do Favorecido",
         receipt.docNumber ? `CPF/CNPJ: ${receipt.docNumber}` : "Recebedor do Pagamento",
-        false
+        null
       );
 
-      // 2. Tesoureiro
       drawSigBlock(
         bodyX + sigBoxW + 4,
         "TESOURARIA / PAGADOR",
         receipt.treasurerName || "Tesoureiro Geral",
         receipt.treasurerRole || "Tesouraria Responsável",
-        true
+        tSigLarge
       );
 
-      // 3. Pastor Dirigente
       drawSigBlock(
         bodyX + (sigBoxW * 2) + 8,
         "DIRETORIA / PASTOR",
         receipt.pastorName || "Pr. Antônio Chaves Crus",
         receipt.pastorRole || "Pastor Dirigente / Presidente",
-        false
+        pSigLarge
       );
     } else {
-      // RECEITA / MEMBRO
-      // 1. Tesoureiro
       drawSigBlock(
         bodyX,
         "TESOURARIA / RECEBEDOR",
         receipt.treasurerName || "Tesoureiro Geral",
         receipt.treasurerRole || "Tesouraria Responsável",
-        true
+        tSigLarge
       );
 
-      // 2. Pastor Dirigente
       drawSigBlock(
         bodyX + sigBoxW + 4,
         "DIRETORIA / PASTOR",
         receipt.pastorName || "Pr. Antônio Chaves Crus",
         receipt.pastorRole || "Pastor Dirigente / Presidente",
-        false
+        pSigLarge
       );
 
-      // 3. Contribuinte / Entregador
       drawSigBlock(
         bodyX + (sigBoxW * 2) + 8,
         "CONTRIBUINTE / ENTREGADOR",
         receipt.personName || "Entregador dos Valores",
         "Visto de Entrega / Conferência",
-        false
+        null
       );
     }
 
@@ -1528,6 +1538,8 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     // Assinaturas compactas
     const sigBoxH = 21;
     const sigY = startY + cardHeight - sigBoxH - 3;
+    const tSigCompact = receipt.treasurerSignature || settings.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const pSigCompact = receipt.pastorSignature || settings.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
 
     if (layout === 'SINGLE_PASTOR' || layout === 'SINGLE_TREASURER') {
       const isTreasurer = layout === 'SINGLE_TREASURER';
@@ -1535,6 +1547,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       const singleX = bodyX + (bodyW - sigBoxW) / 2;
       const title = isTreasurer ? "TESOURARIA GERAL" : "DIRETORIA / DIRIGENTE";
       const signerName = isTreasurer ? (receipt.treasurerName || 'Tesoureiro Geral') : (receipt.pastorName || 'Pr. Antônio Chaves Crus');
+      const activeCompactSig = isTreasurer ? tSigCompact : pSigCompact;
 
       doc.setFillColor(255, 255, 255);
       doc.setDrawColor(borderSlate[0], borderSlate[1], borderSlate[2]);
@@ -1547,6 +1560,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setFontSize(5.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text(title, singleX + sigBoxW / 2, sigY + 2.7, { align: 'center' });
+
+      if (activeCompactSig) {
+        try {
+          const box = calcContainedSignatureBox(activeCompactSig, singleX + 12, sigY + 4.4, sigBoxW - 24, 9);
+          doc.addImage(activeCompactSig, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
 
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.2);
@@ -1572,6 +1592,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text("TESOURARIA GERAL", bodyX + sigBoxW / 2, sigY + 2.7, { align: 'center' });
 
+      if (tSigCompact) {
+        try {
+          const box = calcContainedSignatureBox(tSigCompact, bodyX + 8, sigY + 4.4, sigBoxW - 16, 9);
+          doc.addImage(tSigCompact, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
+
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.2);
       doc.line(bodyX + 5, sigY + 14, bodyX + sigBoxW - 5, sigY + 14);
@@ -1594,6 +1621,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
       doc.setFontSize(5.5);
       doc.setTextColor(tealDark[0], tealDark[1], tealDark[2]);
       doc.text("DIRETORIA / DIRIGENTE", sig2X + sigBoxW / 2, sigY + 2.7, { align: 'center' });
+
+      if (pSigCompact) {
+        try {
+          const box = calcContainedSignatureBox(pSigCompact, sig2X + 8, sigY + 4.4, sigBoxW - 16, 9);
+          doc.addImage(pSigCompact, 'PNG', box.x, box.y, box.w, box.h);
+        } catch (e) {}
+      }
 
       doc.setDrawColor(148, 163, 184);
       doc.setLineWidth(0.2);
@@ -1864,6 +1898,13 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     }, 150);
   };
 
+  const handleDownloadCurrentPDF = (rec: ReceiptRecord) => {
+    if (modalMode === 'SINGLE') return exportPDF_A4_Single(rec);
+    if (modalMode === '2VIAS') return exportPDF_A4_2Vias(rec);
+    if (modalMode === 'MULTI') return exportPDF_A4_3Vias(rec);
+    return exportPDF_A5(rec);
+  };
+
   const filteredReceipts = receipts
     .filter(r => filterType === 'TODOS' || r.type === filterType)
     .filter(r => r.personName.toLowerCase().includes(searchTerm.toLowerCase()) || 
@@ -1885,6 +1926,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
     const isCompact = size === 'COMPACT';
     const isSmall = size === 'SMALL';
     const sigImg = rec.treasurerSignature || currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
+    const pastorSigImg = rec.pastorSignature || churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
 
     return (
       <div 
@@ -1948,38 +1990,27 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         {/* Body */}
         {rec.type === 'RECEITA' ? (
           <div className={`space-y-3 ${isCompact ? 'space-y-1.5' : isSmall ? 'space-y-2' : 'space-y-3'}`}>
-            <div className="grid grid-cols-2 gap-2 text-xs">
-              <div className={`p-2.5 border border-slate-200 rounded-xl bg-slate-50/60 ${isLarge ? 'text-xs' : 'text-[10px]'}`}>
-                <span className="text-[9px] font-black text-slate-400 block uppercase">Congregação</span>
-                <span className="font-black text-slate-900">{rec.institutionName}</span>
-              </div>
-              <div className={`p-2.5 bg-teal-50 border border-teal-100 rounded-xl ${isLarge ? 'text-xs' : 'text-[10px]'}`}>
-                <span className="text-[9px] font-black text-teal-700 block uppercase">Data do Culto / Local</span>
-                <span className="font-black text-teal-950">{rec.city || 'Maracanaú - CE'}, {formattedDate}</span>
-              </div>
-            </div>
-
             <div className="grid grid-cols-3 gap-2 text-center">
-              <div className={`border-2 border-emerald-100 bg-emerald-50/50 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
-                <span className={`font-black text-emerald-800 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>1. DÍZIMOS</span>
-                <span className={`font-black text-slate-900 block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.tithes || 0)}</span>
+              <div className={`border border-slate-200 bg-slate-50/70 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
+                <span className={`font-bold text-slate-500 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>Dízimos</span>
+                <span className={`font-black text-slate-900 tabular-nums block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.tithes || 0)}</span>
               </div>
-              <div className={`border-2 border-teal-100 bg-teal-50/50 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
-                <span className={`font-black text-teal-800 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>2. OFERTAS</span>
-                <span className={`font-black text-slate-900 block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.offerings || 0)}</span>
+              <div className={`border border-slate-200 bg-slate-50/70 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
+                <span className={`font-bold text-slate-500 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>Ofertas</span>
+                <span className={`font-black text-slate-900 tabular-nums block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.offerings || 0)}</span>
               </div>
-              <div className={`border-2 border-amber-100 bg-amber-50/50 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
-                <span className={`font-black text-amber-800 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>3. ESPECIAL</span>
-                <span className={`font-black text-slate-900 block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.specialOfferings || 0)}</span>
+              <div className={`border border-slate-200 bg-slate-50/70 rounded-xl ${isLarge ? 'p-3' : isCompact ? 'p-1.5' : 'p-2'}`}>
+                <span className={`font-bold text-slate-500 uppercase block ${isLarge ? 'text-[10px]' : 'text-[8px]'}`}>Especial</span>
+                <span className={`font-black text-slate-900 tabular-nums block ${isLarge ? 'text-xl sm:text-2xl mt-1' : isCompact ? 'text-xs' : 'text-sm'}`}>{formatBRL(rec.specialOfferings || 0)}</span>
               </div>
             </div>
 
-            <div className={`bg-gradient-to-r from-teal-50 via-teal-100/60 to-emerald-50 border border-teal-200 rounded-xl ${isLarge ? 'p-3.5 space-y-1' : 'p-2 space-y-0.5'}`}>
-              <div className="flex justify-between items-center">
-                <span className={`font-black text-teal-950 uppercase ${isLarge ? 'text-xs' : 'text-[9px]'}`}>VALOR TOTAL DA RECEITA DIÁRIA</span>
-                <span className={`font-black text-teal-950 ${isLarge ? 'text-lg' : 'text-xs'}`}>{formatBRL(rec.amount)}</span>
+            <div className={`bg-teal-50/80 border border-teal-200 rounded-xl ${isLarge ? 'p-3.5 space-y-1' : 'p-2.5 space-y-0.5'}`}>
+              <div className="flex justify-between items-center gap-2">
+                <span className={`font-black text-teal-950 uppercase ${isLarge ? 'text-xs' : 'text-[9px]'}`}>Valor Total da Receita</span>
+                <span className={`font-black text-teal-950 tabular-nums ${isLarge ? 'text-lg' : 'text-xs'}`}>{formatBRL(rec.amount)}</span>
               </div>
-              <p className={`text-teal-900 font-bold italic leading-tight ${isLarge ? 'text-xs' : 'text-[9px]'}`}>
+              <p className={`text-teal-900 font-medium italic leading-tight ${isLarge ? 'text-xs' : 'text-[9px]'}`}>
                 ({valorPorExtenso(rec.amount)})
               </p>
             </div>
@@ -1987,15 +2018,15 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
             {/* Congregação, Forma e Local */}
             <div className={`grid ${isLarge ? 'grid-cols-3 text-xs' : 'grid-cols-2 text-[10px]'} gap-2`}>
               <div className="border border-slate-200 rounded-xl bg-slate-50/50 p-2.5">
-                <span className="text-[8px] font-bold text-slate-400 uppercase block">Congregação / Unidade</span>
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Congregação</span>
                 <span className="font-bold text-slate-800">{rec.institutionName}</span>
               </div>
-              <div className="bg-teal-50 rounded-xl border border-teal-100 p-2.5">
+              <div className="bg-teal-50/60 rounded-xl border border-teal-100 p-2.5">
                 <span className="text-[8px] font-bold text-teal-700 uppercase block">Forma de Entrada</span>
                 <span className="font-bold text-teal-950">{rec.paymentMethod || 'Espécie / PIX'}</span>
               </div>
               <div className={`bg-slate-50 rounded-xl border border-slate-200 p-2.5 ${!isLarge ? 'col-span-2' : ''}`}>
-                <span className="text-[8px] font-bold text-slate-400 uppercase block">Local e Data do Culto</span>
+                <span className="text-[8px] font-bold text-slate-400 uppercase block">Local e Data</span>
                 <span className="font-bold text-slate-900">{rec.city || 'Maracanaú - CE'}, {formattedDate}</span>
               </div>
             </div>
@@ -2114,7 +2145,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                   <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
                     <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">DIRETORIA / PASTOR</span>
                     <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
-                      (Visto Pastoral)
+                      {pastorSigImg ? (
+                        <img src={pastorSigImg} className="max-h-full object-contain" alt="Assinatura Pastor" />
+                      ) : (
+                        '(Visto Pastoral)'
+                      )}
                     </div>
                     <div>
                       <div className="w-full border-b border-slate-400 mb-1" />
@@ -2152,7 +2187,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                   <div className="bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between p-3 min-h-[140px]">
                     <span className="text-[8px] font-black text-teal-900 uppercase tracking-wider block">DIRETORIA / PASTOR</span>
                     <div className="h-14 flex items-center justify-center text-[10px] text-slate-400 italic">
-                      (Visto Pastoral)
+                      {pastorSigImg ? (
+                        <img src={pastorSigImg} className="max-h-full object-contain" alt="Assinatura Pastor" />
+                      ) : (
+                        '(Visto Pastoral)'
+                      )}
                     </div>
                     <div>
                       <div className="w-full border-b border-slate-400 mb-1" />
@@ -2202,9 +2241,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                 {signatureLayout === 'SINGLE_TREASURER' ? 'TESOURARIA GERAL' : 'DIRETORIA / DIRIGENTE RESPONSÁVEL'}
               </span>
               <div className={`flex items-center justify-center ${isCompact ? 'h-10' : 'h-16'}`}>
-                {sigImg ? (
-                  <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" />
-                ) : null}
+                {signatureLayout === 'SINGLE_TREASURER' ? (
+                  sigImg ? <img src={sigImg} className="max-h-full object-contain" alt="Assinatura Tesoureiro" /> : null
+                ) : (
+                  pastorSigImg ? <img src={pastorSigImg} className="max-h-full object-contain" alt="Assinatura Pastor" /> : null
+                )}
               </div>
               <div className="w-4/5 mx-auto border-b-2 border-slate-700 mb-1" />
               <span className="font-black text-slate-900 uppercase block text-xs">
@@ -2231,7 +2272,11 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
             <div className={`bg-white rounded-2xl border-2 border-slate-200 flex flex-col justify-between ${isCompact ? 'p-1.5 min-h-[80px]' : 'p-2.5 min-h-[120px]'}`}>
               <span className="text-[8px] font-black text-teal-800 uppercase tracking-wider block">DIRETORIA / DIRIGENTE</span>
-              <div className={`bg-white ${isCompact ? 'h-10' : 'h-16'}`} />
+              <div className={`flex items-center justify-center ${isCompact ? 'h-10' : 'h-16'}`}>
+                {pastorSigImg ? (
+                  <img src={pastorSigImg} className="max-h-full object-contain" alt="Assinatura Pastor" />
+                ) : null}
+              </div>
               <div className="w-full border-b border-slate-500 mb-1" />
               <span className="font-black text-slate-900 leading-tight block text-[10px]">{rec.pastorName.toUpperCase()}</span>
               <span className="text-[8px] text-slate-500 font-medium block">{rec.pastorRole}</span>
@@ -2247,7 +2292,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   };
 
   return (
-    <div className="p-2 sm:p-6 lg:p-8 max-w-7xl mx-auto space-y-4 sm:space-y-6">
+    <div className="p-0 sm:p-4 lg:p-6 max-w-7xl mx-auto space-y-4 sm:space-y-6">
       
       {/* Printable Area Hook for Native Browser Print (@media print in index.css) */}
       <div id="printable-receipt-area" className="hidden print:block p-2 bg-white text-slate-900 font-sans">
@@ -2301,1230 +2346,1117 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         </div>
       )}
 
-      {/* Screen Header Banner */}
-      <div className="bg-gradient-to-br from-teal-900 via-teal-800 to-slate-900 rounded-3xl p-4 sm:p-8 text-white shadow-xl flex flex-col md:flex-row justify-between items-start md:items-center gap-4">
+      {/* Cabeçalho Simples e Claro */}
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
-          <div className="inline-flex items-center gap-2 bg-teal-500/20 border border-teal-400/30 px-3 py-1 rounded-full text-teal-200 text-[10px] sm:text-xs font-bold uppercase tracking-widest mb-2">
-            <Coins size={12} /> Tesouraria ADGU
-          </div>
-          <h1 className="text-xl sm:text-3xl font-black tracking-tight">Receita & Recibos</h1>
-          <p className="text-[10px] sm:text-sm text-teal-100 mt-1 max-w-lg">
-            Emita receitas diárias, despesas ou recibos de membros.
+          <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Recibos</h1>
+          <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
+            Preencha os dados para gerar e baixar a foto do recibo.
           </p>
         </div>
 
-        <div className="flex gap-1 bg-white/10 p-1 rounded-xl backdrop-blur-md border border-white/10 w-full md:w-auto">
+        <div className="grid grid-cols-3 sm:inline-flex bg-slate-100 p-1 rounded-xl border border-slate-200/70 w-full sm:w-auto">
           <button
+            type="button"
             onClick={() => setActiveTab('CREATE')}
-            className={`flex-1 px-3 py-2 rounded-lg text-[10px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${activeTab === 'CREATE' ? 'bg-white text-teal-950 shadow-lg' : 'text-teal-100 hover:bg-white/10'}`}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+              activeTab === 'CREATE'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            <Plus size={14} /> Emitir
+            Novo Recibo
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('HISTORY')}
-            className={`flex-1 px-3 py-2 rounded-lg text-[10px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${activeTab === 'HISTORY' ? 'bg-white text-teal-950 shadow-lg' : 'text-teal-100 hover:bg-white/10'}`}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+              activeTab === 'HISTORY'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            <FileText size={14} /> Hist.
+            Salvos ({receipts.length})
           </button>
           <button
+            type="button"
             onClick={() => setActiveTab('SETTINGS')}
-            className={`flex-1 px-3 py-2 rounded-lg text-[10px] sm:text-xs font-bold transition-all flex items-center justify-center gap-1 ${activeTab === 'SETTINGS' ? 'bg-white text-teal-950 shadow-lg' : 'text-teal-100 hover:bg-white/10'}`}
+            className={`min-h-[40px] px-3.5 py-2 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
+              activeTab === 'SETTINGS'
+                ? 'bg-white text-slate-900 shadow-sm'
+                : 'text-slate-600 hover:text-slate-900'
+            }`}
           >
-            <Settings2 size={14} /> Config.
+            Assinaturas
           </button>
         </div>
       </div>
 
-      {/* Signature Management Logic */}
-      {/* (To be implemented in SETTINGS tab) */}
-
       {successMsg && (
-        <div className="p-4 bg-blue-50 border border-blue-200 text-[#1d4ed8] rounded-2xl flex items-center gap-3 animate-fade-in shadow-sm">
-          <CheckCircle2 size={20} className="text-[#1d4ed8] shrink-0" />
-          <span className="text-xs font-bold">{successMsg}</span>
+        <div className="p-3.5 bg-blue-50 border border-blue-200 text-[#1d4ed8] rounded-xl flex items-center gap-2.5">
+          <CheckCircle2 size={18} className="shrink-0" />
+          <span className="text-xs font-semibold">{successMsg}</span>
         </div>
       )}
 
       {errorMsg && (
-        <div className="p-4 bg-rose-50 border border-rose-200 text-rose-700 rounded-2xl flex items-center gap-3 animate-fade-in shadow-sm">
-          <AlertCircle size={20} className="text-rose-600 shrink-0" />
-          <span className="text-xs font-bold">{errorMsg}</span>
+        <div className="p-3.5 bg-rose-50 border border-rose-200 text-rose-700 rounded-xl flex items-center gap-2.5">
+          <AlertCircle size={18} className="shrink-0" />
+          <span className="text-xs font-semibold">{errorMsg}</span>
         </div>
       )}
 
-      {/* TAB 1: EMITIR RECIBO - PREENCHIMENTO EM TELA COMPLETA */}
+      {/* ABA 1: NOVO RECIBO */}
       {activeTab === 'CREATE' && (
-        <div className="w-full">
-          {/* Formulário de Preenchimento em Tela Completa */}
-          <form onSubmit={handleGenerateAndSave} className="w-full bg-white p-6 sm:p-10 rounded-3xl border border-slate-200 shadow-sm space-y-6">
-            {/* Header com Título e Ações Rápidas de Visualizar / Enviar / Imprimir */}
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 border-b border-slate-100 pb-5">
-              <div>
-                <span className="text-[10px] font-black uppercase text-teal-800 bg-teal-50 px-2.5 py-1 rounded-full border border-teal-200">
-                  Padrão Eclesiástico Oficial
-                </span>
-                <h2 className="text-base sm:text-lg font-black text-slate-900 uppercase tracking-tight flex items-center gap-2 mt-1">
-                  <Receipt size={20} className="text-teal-600" /> 
-                  {type === 'RECEITA' ? 'Preenchimento da Receita Diária' : type === 'MEMBRO' ? 'Recibo de Dízimo / Oferta para Membro' : 'Recibo de Despesa / Saída de Caixa'}
-                </h2>
-                <p className="text-xs text-slate-500">
-                  Preencha os dados abaixo. O recibo oficial será exibido em tela completa apenas quando você for visualizar, imprimir ou enviar.
-                </p>
-              </div>
-
-              {/* Botões de Ação no Topo */}
-              <div className="flex items-center gap-2 flex-wrap">
-                <button
-                  type="button"
-                  onClick={() => setViewingReceiptModal(getCurrentReceiptData())}
-                  className="px-3.5 py-2.5 bg-teal-50 hover:bg-teal-100 text-teal-950 border border-teal-300 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-xs"
-                  title="Visualizar recibo completo no Olhinho com todas as opções de impressão"
-                >
-                  <Eye size={16} className="text-teal-700" />
-                  <span>Ver no Olhinho</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handleSendWhatsApp(getCurrentReceiptData())}
-                  className="px-3.5 py-2.5 bg-blue-50 hover:bg-[#2D7FF9] text-[#2D7FF9] hover:text-white border border-blue-200 hover:border-transparent rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-xs"
-                  title="Enviar dados deste recibo diretamente pelo WhatsApp"
-                >
-                  <MessageCircle size={16} />
-                  <span>WhatsApp</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => handlePrint('SINGLE', getCurrentReceiptData())}
-                  className="px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-sm"
-                  title="Imprimir 1 Recibo Limpo na Folha A4"
-                >
-                  <Printer size={16} />
-                  <span>Imprimir A4</span>
-                </button>
-              </div>
-            </div>
-
-            {/* Seletor de Tipo com 3 Opções Claras */}
-            <div className="grid grid-cols-3 gap-2 sm:gap-4">
+        <form
+          onSubmit={handleGenerateAndSave}
+          className="max-w-3xl bg-white p-4 sm:p-8 rounded-2xl border border-slate-200 space-y-6"
+        >
+          {/* Passo 1: Tipo de Recibo */}
+          <div className="space-y-2.5">
+            <label className="block text-xs font-bold text-slate-700">
+              1. Qual tipo de recibo você deseja fazer?
+            </label>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
               <button
                 type="button"
                 onClick={() => setType('RECEITA')}
-                className={`p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all ${type === 'RECEITA' ? 'border-teal-500 bg-teal-50/70 text-teal-950 shadow-sm ring-2 ring-teal-500/20' : 'border-slate-100 bg-slate-50/60 text-slate-600 hover:border-slate-200'}`}
+                className={`min-h-[56px] px-4 py-3 rounded-xl border text-left transition-all ${
+                  type === 'RECEITA'
+                    ? 'border-[#1d4ed8] bg-blue-50/70 text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                }`}
               >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-teal-950">Receita Diária</span>
-                  <span className={`w-3.5 h-3.5 rounded-full ${type === 'RECEITA' ? 'bg-teal-600 ring-2 ring-teal-300' : 'bg-slate-300'}`} />
-                </div>
-                <p className="text-[10px] text-slate-500 leading-tight">Dízimos e Ofertas do Culto</p>
+                <span className={`block text-sm font-bold ${type === 'RECEITA' ? 'text-[#1d4ed8]' : 'text-slate-800'}`}>
+                  Receita do Culto
+                </span>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Dízimos e ofertas recebidos
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setType('DESPESA')}
-                className={`p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all ${type === 'DESPESA' ? 'border-rose-500 bg-rose-50/70 text-rose-950 shadow-sm ring-2 ring-rose-500/20' : 'border-slate-100 bg-slate-50/60 text-slate-600 hover:border-slate-200'}`}
+                className={`min-h-[56px] px-4 py-3 rounded-xl border text-left transition-all ${
+                  type === 'DESPESA'
+                    ? 'border-[#1d4ed8] bg-blue-50/70 text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                }`}
               >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-rose-950">Despesa</span>
-                  <span className={`w-3.5 h-3.5 rounded-full ${type === 'DESPESA' ? 'bg-rose-600 ring-2 ring-rose-300' : 'bg-slate-300'}`} />
-                </div>
-                <p className="text-[10px] text-slate-500 leading-tight">Pagamento a Prestador</p>
+                <span className={`block text-sm font-bold ${type === 'DESPESA' ? 'text-[#1d4ed8]' : 'text-slate-800'}`}>
+                  Despesa / Pagamento
+                </span>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Dinheiro pago a alguém
+                </span>
               </button>
 
               <button
                 type="button"
                 onClick={() => setType('MEMBRO')}
-                className={`p-3.5 sm:p-4 rounded-2xl border-2 text-left transition-all ${type === 'MEMBRO' ? 'border-indigo-500 bg-indigo-50/70 text-indigo-950 shadow-sm ring-2 ring-indigo-500/20' : 'border-slate-100 bg-slate-50/60 text-slate-600 hover:border-slate-200'}`}
+                className={`min-h-[56px] px-4 py-3 rounded-xl border text-left transition-all ${
+                  type === 'MEMBRO'
+                    ? 'border-[#1d4ed8] bg-blue-50/70 text-slate-900'
+                    : 'border-slate-200 bg-white text-slate-600 hover:border-slate-300'
+                }`}
               >
-                <div className="flex items-center justify-between mb-1">
-                  <span className="text-[11px] sm:text-xs font-black uppercase tracking-wider text-indigo-950">Ao Membro</span>
-                  <span className={`w-3.5 h-3.5 rounded-full ${type === 'MEMBRO' ? 'bg-indigo-600 ring-2 ring-indigo-300' : 'bg-slate-300'}`} />
-                </div>
-                <p className="text-[10px] text-slate-500 leading-tight">Comprovante Dizimista</p>
+                <span className={`block text-sm font-bold ${type === 'MEMBRO' ? 'text-[#1d4ed8]' : 'text-slate-800'}`}>
+                  Membro / Dizimista
+                </span>
+                <span className="block text-[11px] text-slate-500 mt-0.5">
+                  Comprovante para um irmão
+                </span>
               </button>
             </div>
+          </div>
 
-            {/* Data, Congregação e Cidade */}
-            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-              <div>
-                <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">
-                  {type === 'RECEITA' ? 'Data do Culto*' : 'Data de Emissão*'}
-                </label>
-                <input
-                  type="date"
-                  value={date}
-                  onChange={(e) => setDate(e.target.value)}
-                  required
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none"
-                />
-              </div>
+          <hr className="border-slate-100" />
 
-              <div>
-                <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Congregação*</label>
-                <input
-                  type="text"
-                  value={institutionName}
-                  onChange={(e) => setInstitutionName(e.target.value)}
-                  required
-                  className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none"
-                />
-              </div>
-            </div>
+          {/* Passo 2: Campos do Recibo */}
+          <div className="space-y-4">
+            <label className="block text-xs font-bold text-slate-700">
+              2. Preencha as informações
+            </label>
 
-            {/* CAMPOS ESPECÍFICOS POR TIPO */}
             {type === 'RECEITA' ? (
-              <div className="space-y-4 pt-1">
-                <div className="p-4 sm:p-6 bg-gradient-to-br from-teal-50/90 to-emerald-50/40 rounded-2xl border-2 border-teal-200 shadow-sm space-y-4">
-                  <div className="flex items-center justify-between border-b border-teal-100 pb-2">
-                    <span className="text-xs sm:text-sm font-black text-teal-950 uppercase tracking-wide flex items-center gap-1.5">
-                      <TrendingUp size={18} className="text-teal-700" /> Discriminativo das Entradas
-                    </span>
-                    <span className="text-[9px] text-teal-800 font-extrabold bg-teal-200/80 px-2.5 py-0.5 rounded-full uppercase">
-                      Soma Automática
-                    </span>
-                  </div>
-
-                  {/* 3 Colunas de Entradas Espaçosas */}
-                  <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                    <div className="bg-white p-4 rounded-2xl border-2 border-emerald-200 shadow-sm">
-                      <span className="text-[10px] font-black text-emerald-900 uppercase tracking-wider block mb-1">1. Dízimos</span>
-                      <div className="relative">
-                        <span className="absolute left-3 top-2.5 text-emerald-600 font-black text-xs">R$</span>
-                        <input
-                          type="text"
-                          value={tithes}
-                          onChange={(e) => setTithes(e.target.value)}
-                          placeholder="0,00"
-                          className="w-full pl-9 pr-2 py-2 rounded-xl border border-emerald-200 font-black text-slate-900 text-lg bg-emerald-50/20 focus:bg-white outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="bg-white p-4 rounded-2xl border-2 border-teal-200 shadow-sm">
-                      <span className="text-[10px] font-black text-teal-900 uppercase tracking-wider block mb-1">2. Ofertas</span>
-                      <div className="relative">
-                        <span className="absolute left-3 top-2.5 text-teal-600 font-black text-xs">R$</span>
-                        <input
-                          type="text"
-                          value={offerings}
-                          onChange={(e) => setOfferings(e.target.value)}
-                          placeholder="0,00"
-                          className="w-full pl-9 pr-2 py-2 rounded-xl border border-teal-200 font-black text-slate-900 text-lg bg-teal-50/20 focus:bg-white outline-none"
-                        />
-                      </div>
-                    </div>
-
-                    <div className="bg-white p-4 rounded-2xl border-2 border-amber-200 shadow-sm">
-                      <span className="text-[10px] font-black text-amber-950 uppercase tracking-wider block mb-1">3. Especial</span>
-                      <div className="relative">
-                        <span className="absolute left-3 top-2.5 text-amber-600 font-black text-xs">R$</span>
-                        <input
-                          type="text"
-                          value={specialOfferings}
-                          onChange={(e) => setSpecialOfferings(e.target.value)}
-                          placeholder="0,00"
-                          className="w-full pl-9 pr-2 py-2 rounded-xl border border-amber-200 font-black text-slate-900 text-lg bg-amber-50/20 focus:bg-white outline-none"
-                        />
-                      </div>
-                    </div>
-                  </div>
-
-                  {/* Banner de Valor Total da Receita */}
-                  <div className="p-4 bg-slate-900 text-white rounded-2xl flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2">
-                    <div>
-                      <span className="text-[10px] font-black text-teal-300 uppercase tracking-widest block">TOTAL APURADO</span>
-                      <span className="text-xs text-slate-300 italic block">{extensoAtual}</span>
-                    </div>
-                    <span className="text-2xl sm:text-3xl font-black text-teal-300">{formatBRL(totalCalculated)}</span>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Observações do Culto (Opcional)</label>
-                  <input
-                    type="text"
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Ex: Culto de Domingo / Santa Ceia / Escola Bíblica"
-                    className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs focus:ring-2 focus:ring-teal-500/20 focus:border-teal-500 outline-none"
-                  />
-                </div>
-              </div>
-            ) : type === 'MEMBRO' ? (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
                   <div>
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Valor Contribuído (R$)*</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Dízimos (R$)</label>
                     <div className="relative">
-                      <span className="absolute left-3.5 top-2.5 text-slate-400 font-bold text-xs">R$</span>
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">R$</span>
                       <input
                         type="text"
-                        value={amount}
-                        onChange={(e) => setAmount(e.target.value)}
+                        inputMode="decimal"
+                        value={tithes}
+                        onChange={(e) => setTithes(e.target.value)}
                         placeholder="0,00"
-                        required
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 font-black text-slate-900 text-base focus:border-indigo-500 outline-none"
+                        className="w-full min-h-[46px] pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-900 text-base tabular-nums focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Nome do(a) Irmão(ã) / Dizimista*</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Ofertas (R$)</label>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">R$</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={offerings}
+                        onChange={(e) => setOfferings(e.target.value)}
+                        placeholder="0,00"
+                        className="w-full min-h-[46px] pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-900 text-base tabular-nums focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Oferta Especial (R$)</label>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">R$</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={specialOfferings}
+                        onChange={(e) => setSpecialOfferings(e.target.value)}
+                        placeholder="0,00"
+                        className="w-full min-h-[46px] pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-900 text-base tabular-nums focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
+                      />
+                    </div>
+                  </div>
+                </div>
+
+                {/* Resumo simples do total */}
+                <div className="px-4 py-3.5 bg-slate-50 rounded-xl border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-1">
+                  <div className="min-w-0">
+                    <span className="text-xs font-semibold text-slate-500 block">Total somado</span>
+                    <span className="text-xs text-slate-500 block truncate">{extensoAtual}</span>
+                  </div>
+                  <span className="text-2xl font-black text-slate-900 tabular-nums shrink-0">
+                    {formatBRL(totalCalculated)}
+                  </span>
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Data do culto</label>
+                    <input
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      required
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Congregação</label>
                     <input
                       type="text"
-                      value={personName}
-                      onChange={(e) => setPersonName(e.target.value)}
-                      placeholder="Nome completo do membro"
+                      value={institutionName}
+                      onChange={(e) => setInstitutionName(e.target.value)}
                       required
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-indigo-500 outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Forma de entrada</label>
+                    <div className="grid grid-cols-3 gap-1.5">
+                      {(['PIX', 'Dinheiro', 'PIX e Dinheiro'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setPaymentMethod(opt)}
+                          className={`min-h-[46px] px-2 py-2 rounded-xl border text-xs font-bold transition-all ${
+                            paymentMethod === opt
+                              ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Observação (opcional)</label>
+                    <input
+                      type="text"
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Ex: Culto de Domingo"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
+                    />
+                  </div>
+                </div>
+              </div>
+            ) : type === 'DESPESA' ? (
+              <div className="space-y-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Valor pago (R$)*</label>
+                    <div className="relative">
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">R$</span>
+                      <input
+                        type="text"
+                        inputMode="decimal"
+                        value={amount}
+                        onChange={(e) => setAmount(e.target.value)}
+                        placeholder="0,00"
+                        required
+                        className="w-full min-h-[46px] pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-900 text-base tabular-nums focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
+                      />
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Data do pagamento*</label>
+                    <input
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
+                      required
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="sm:col-span-1">
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">CPF do Membro (Opcional)</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Pago para (nome)*</label>
+                    <input
+                      type="text"
+                      value={personName}
+                      onChange={(e) => setPersonName(e.target.value)}
+                      placeholder="Ex: João da Silva ou Loja Central"
+                      required
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">CPF ou CNPJ (opcional)</label>
                     <input
                       type="text"
                       value={docNumber}
                       onChange={(e) => setDocNumber(e.target.value)}
                       placeholder="000.000.000-00"
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm outline-none"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Referente a*</label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">Referente a (o que foi pago)*</label>
+                  <input
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Ex: Aluguel do templo, energia elétrica, material de limpeza..."
+                    required
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Forma de pagamento</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['PIX', 'Dinheiro'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setPaymentMethod(opt)}
+                          className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs font-bold transition-all ${
+                            paymentMethod === opt
+                              ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Congregação</label>
                     <input
                       type="text"
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Ex: Dízimo do mês de Setembro e Oferta de Missões"
+                      value={institutionName}
+                      onChange={(e) => setInstitutionName(e.target.value)}
                       required
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
                     />
                   </div>
                 </div>
               </div>
             ) : (
               <div className="space-y-4">
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
                   <div>
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Valor da Despesa (R$)*</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Valor recebido (R$)*</label>
                     <div className="relative">
-                      <span className="absolute left-3.5 top-2.5 text-slate-400 font-bold text-xs">R$</span>
+                      <span className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400 font-semibold text-xs">R$</span>
                       <input
                         type="text"
+                        inputMode="decimal"
                         value={amount}
                         onChange={(e) => setAmount(e.target.value)}
                         placeholder="0,00"
                         required
-                        className="w-full pl-9 pr-3 py-2.5 rounded-xl border border-slate-200 font-black text-slate-900 text-base focus:border-rose-500 outline-none"
+                        className="w-full min-h-[46px] pl-10 pr-3 py-2.5 rounded-xl border border-slate-200 font-bold text-slate-900 text-base tabular-nums focus:border-[#1d4ed8] focus:ring-2 focus:ring-blue-100 outline-none"
                       />
                     </div>
                   </div>
 
                   <div>
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Paguei(amos) a (Favorecido)*</label>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Data*</label>
                     <input
-                      type="text"
-                      value={personName}
-                      onChange={(e) => setPersonName(e.target.value)}
-                      placeholder="Nome do fornecedor / prestador"
+                      type="date"
+                      value={date}
+                      onChange={(e) => setDate(e.target.value)}
                       required
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-rose-500 outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
                     />
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
-                  <div className="sm:col-span-1">
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">CPF / CNPJ</label>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Nome do membro / dizimista*</label>
+                    <input
+                      type="text"
+                      value={personName}
+                      onChange={(e) => setPersonName(e.target.value)}
+                      placeholder="Nome completo"
+                      required
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
+                    />
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">CPF (opcional)</label>
                     <input
                       type="text"
                       value={docNumber}
                       onChange={(e) => setDocNumber(e.target.value)}
                       placeholder="000.000.000-00"
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm outline-none"
                     />
                   </div>
-                  <div className="sm:col-span-2">
-                    <label className="block text-[10px] font-black text-slate-600 uppercase tracking-wider mb-1">Referente a (Descrição)*</label>
+                </div>
+
+                <div>
+                  <label className="block text-xs font-semibold text-slate-600 mb-1.5">Referente a*</label>
+                  <input
+                    type="text"
+                    value={description}
+                    onChange={(e) => setDescription(e.target.value)}
+                    placeholder="Ex: Dízimo do mês e oferta"
+                    required
+                    className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
+                  />
+                </div>
+
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Forma de entrada</label>
+                    <div className="grid grid-cols-2 gap-2">
+                      {(['PIX', 'Dinheiro'] as const).map((opt) => (
+                        <button
+                          key={opt}
+                          type="button"
+                          onClick={() => setPaymentMethod(opt)}
+                          className={`min-h-[46px] px-3 py-2 rounded-xl border text-xs font-bold transition-all ${
+                            paymentMethod === opt
+                              ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                              : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                          }`}
+                        >
+                          {opt}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+
+                  <div>
+                    <label className="block text-xs font-semibold text-slate-600 mb-1.5">Congregação</label>
                     <input
                       type="text"
-                      value={description}
-                      onChange={(e) => setDescription(e.target.value)}
-                      placeholder="Ex: Manutenção no sistema de som do templo"
+                      value={institutionName}
+                      onChange={(e) => setInstitutionName(e.target.value)}
                       required
-                      className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold outline-none"
+                      className="w-full min-h-[46px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
                     />
                   </div>
                 </div>
               </div>
             )}
+          </div>
 
-            {/* Assinaturas e Responsáveis */}
-            <div className="pt-2 border-t border-slate-100 space-y-3">
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
-                <div>
-                  <h3 className="text-xs font-black text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
-                    <FileText size={16} className="text-teal-600" /> Assinaturas e Responsáveis
-                  </h3>
-                  <p className="text-[10px] text-slate-400">Espaço oficial para assinatura digitalizada ou manual</p>
-                </div>
-                <div className="flex items-center gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setActiveTab('SETTINGS')}
-                    className="text-[10px] font-bold text-slate-600 hover:text-slate-900 flex items-center gap-1"
-                  >
-                    <Settings2 size={12} /> Configurar Padrão
-                  </button>
-                </div>
+          {/* Resumo recolhível de quem assina */}
+          <div className="pt-2 border-t border-slate-100">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <div className="text-xs text-slate-500">
+                <span className="font-semibold text-slate-700">Assinaturas: </span>
+                {signatureLayout === 'DUAL'
+                  ? `${treasurerName || 'Tesoureiro'} e ${pastorName || 'Pastor'}`
+                  : signatureLayout === 'SINGLE_PASTOR'
+                  ? `${pastorName || 'Pastor'} (apenas pastor)`
+                  : `${treasurerName || 'Tesoureiro'} (apenas tesoureiro)`}
               </div>
+              <button
+                type="button"
+                onClick={() => setShowSignatureOptions((prev) => !prev)}
+                className="text-xs font-bold text-[#1d4ed8] hover:underline inline-flex items-center gap-1 self-start sm:self-auto"
+              >
+                <span>{showSignatureOptions ? 'Ocultar assinaturas' : 'Alterar quem assina'}</span>
+                <ChevronDown size={14} className={`transition-transform ${showSignatureOptions ? 'rotate-180' : ''}`} />
+              </button>
+            </div>
 
-              {/* Seletor de Modelo de Assinatura */}
-              <div className="bg-slate-50 p-2.5 rounded-2xl border border-slate-200 space-y-1.5">
-                <label className="text-[9px] font-black text-slate-500 uppercase tracking-wider block">
-                  Disposição das Assinaturas no Documento:
-                </label>
+            {showSignatureOptions && (
+              <div className="mt-4 space-y-4 pt-3 border-t border-slate-100">
                 <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                   <button
                     type="button"
                     onClick={() => setSignatureLayout('DUAL')}
-                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all border text-left flex items-center gap-2 ${signatureLayout === 'DUAL' ? 'bg-teal-700 text-white border-teal-700 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}`}
+                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+                      signatureLayout === 'DUAL'
+                        ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
                   >
-                    <span className="w-2 h-2 rounded-full bg-current shrink-0" />
-                    <span>2 Assinaturas (Tesoureiro e Pastor)</span>
+                    Tesoureiro e Pastor
                   </button>
                   <button
                     type="button"
                     onClick={() => setSignatureLayout('SINGLE_PASTOR')}
-                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all border text-left flex items-center gap-2 ${signatureLayout === 'SINGLE_PASTOR' ? 'bg-teal-700 text-white border-teal-700 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}`}
+                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+                      signatureLayout === 'SINGLE_PASTOR'
+                        ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
                   >
-                    <span className="w-2 h-2 rounded-full bg-current shrink-0" />
-                    <span>Apenas Pastor (Centralizada)</span>
+                    Apenas Pastor
                   </button>
                   <button
                     type="button"
                     onClick={() => setSignatureLayout('SINGLE_TREASURER')}
-                    className={`py-2 px-2.5 rounded-xl text-[11px] font-bold transition-all border text-left flex items-center gap-2 ${signatureLayout === 'SINGLE_TREASURER' ? 'bg-teal-700 text-white border-teal-700 shadow-sm' : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-100'}`}
+                    className={`min-h-[42px] px-3 py-2 rounded-xl text-xs font-semibold border transition-all ${
+                      signatureLayout === 'SINGLE_TREASURER'
+                        ? 'bg-[#1d4ed8] text-white border-[#1d4ed8]'
+                        : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+                    }`}
                   >
-                    <span className="w-2 h-2 rounded-full bg-current shrink-0" />
-                    <span>Apenas Tesoureiro (Centralizada)</span>
+                    Apenas Tesoureiro
                   </button>
                 </div>
-              </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div className={`p-3 rounded-2xl border transition-all space-y-2 ${signatureLayout === 'SINGLE_PASTOR' ? 'bg-slate-50/50 border-slate-200 opacity-60' : 'bg-white border-teal-200 shadow-xs'}`}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-teal-900 uppercase tracking-wider block">1. Tesouraria</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={treasurerName}
-                    onChange={(e) => setTreasurerName(e.target.value)}
-                    placeholder="Nome do Tesoureiro"
-                    required={signatureLayout !== 'SINGLE_PASTOR'}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs bg-white font-bold"
-                  />
-                  <input
-                    type="text"
-                    value={treasurerRole}
-                    onChange={(e) => setTreasurerRole(e.target.value)}
-                    placeholder="Cargo (ex: Tesoureiro Geral)"
-                    required={signatureLayout !== 'SINGLE_PASTOR'}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] bg-white text-slate-600"
-                  />
-                </div>
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                  {signatureLayout !== 'SINGLE_PASTOR' && (
+                    <div className="space-y-2">
+                      <label className="block text-xs font-semibold text-slate-600">Tesoureiro</label>
+                      <input
+                        type="text"
+                        value={treasurerName}
+                        onChange={(e) => setTreasurerName(e.target.value)}
+                        placeholder="Nome do tesoureiro"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+                      />
+                      <input
+                        type="text"
+                        value={treasurerRole}
+                        onChange={(e) => setTreasurerRole(e.target.value)}
+                        placeholder="Cargo"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-600"
+                      />
+                    </div>
+                  )}
 
-                <div className={`p-3 rounded-2xl border transition-all space-y-2 ${signatureLayout === 'SINGLE_TREASURER' ? 'bg-slate-50/50 border-slate-200 opacity-60' : 'bg-white border-teal-200 shadow-xs'}`}>
-                  <div className="flex items-center justify-between">
-                    <span className="text-[10px] font-black text-teal-900 uppercase tracking-wider block">2. Diretoria / Pastoral</span>
-                  </div>
-                  <input
-                    type="text"
-                    value={pastorName}
-                    onChange={(e) => setPastorName(e.target.value)}
-                    placeholder="Nome do Pastor / Dirigente"
-                    required={signatureLayout !== 'SINGLE_TREASURER'}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-xs bg-white font-bold"
-                  />
-                  <input
-                    type="text"
-                    value={pastorRole}
-                    onChange={(e) => setPastorRole(e.target.value)}
-                    placeholder="Cargo (ex: Pastor Presidente / Dirigente)"
-                    required={signatureLayout !== 'SINGLE_TREASURER'}
-                    className="w-full px-3 py-1.5 rounded-lg border border-slate-200 text-[11px] bg-white text-slate-600"
-                  />
+                  {signatureLayout !== 'SINGLE_TREASURER' && (
+                    <div className="space-y-2">
+                      <label className="block text-xs font-semibold text-slate-600">Pastor / Dirigente</label>
+                      <input
+                        type="text"
+                        value={pastorName}
+                        onChange={(e) => setPastorName(e.target.value)}
+                        placeholder="Nome do pastor"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold"
+                      />
+                      <input
+                        type="text"
+                        value={pastorRole}
+                        onChange={(e) => setPastorRole(e.target.value)}
+                        placeholder="Cargo"
+                        className="w-full min-h-[42px] px-3 py-2 rounded-xl border border-slate-200 text-xs text-slate-600"
+                      />
+                    </div>
+                  )}
                 </div>
               </div>
-            </div>
+            )}
+          </div>
 
-            {/* Ações de Geração e Envio: 4 Botões Claros */}
-            <div className="pt-4 border-t border-slate-100 grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-              <button
-                type="button"
-                onClick={() => setViewingReceiptModal(getCurrentReceiptData())}
-                className="py-4 px-4 bg-teal-50 hover:bg-teal-100 text-teal-950 border-2 border-teal-300 font-black text-xs uppercase tracking-wider rounded-2xl transition-all flex items-center justify-center gap-2 shadow-xs"
-                title="Abrir recibo oficial em tela cheia (Olhinho)"
-              >
-                <Eye size={18} className="text-teal-700" />
-                <span>Ver no Olhinho</span>
-              </button>
+          {/* Ação Principal Única + Pré-visualização */}
+          <div className="pt-2 flex flex-col-reverse sm:flex-row items-stretch sm:items-center justify-end gap-2.5">
+            <button
+              type="button"
+              onClick={() => setViewingReceiptModal(getCurrentReceiptData())}
+              className="min-h-[48px] px-5 py-3 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 font-bold text-xs rounded-xl transition-all flex items-center justify-center gap-2"
+            >
+              <Eye size={16} />
+              <span>Pré-visualizar</span>
+            </button>
 
-              <button
-                type="button"
-                onClick={() => handleSendWhatsApp(getCurrentReceiptData())}
-                className="py-4 px-4 bg-[#2D7FF9] hover:bg-blue-600 text-white font-black text-xs uppercase tracking-wider rounded-2xl transition-all flex items-center justify-center gap-2 shadow-sm"
-                title="Mandar recibo formatado pelo WhatsApp"
-              >
-                <MessageCircle size={18} />
-                <span>Mandar no WhatsApp</span>
-              </button>
-
-              <button
-                type="button"
-                onClick={() => handlePrint('SINGLE', getCurrentReceiptData())}
-                className="py-4 px-4 bg-[#1d4ed8] hover:bg-blue-700 text-white font-black text-xs uppercase tracking-wider rounded-2xl transition-all flex items-center justify-center gap-2 shadow-sm"
-                title="Imprimir 1 Recibo Limpo na Folha A4"
-              >
-                <Printer size={18} />
-                <span>Imprimir A4</span>
-              </button>
-
-              <button
-                type="submit"
-                disabled={saving}
-                className="py-4 px-4 bg-teal-700 hover:bg-teal-800 text-white font-black text-xs uppercase tracking-widest rounded-2xl shadow-lg shadow-teal-700/25 transition-all flex items-center justify-center gap-2"
-                title="Gravar no sistema e abrir para impressão/envio"
-              >
-                <Plus size={18} />
-                <span>{saving ? 'Registrando...' : 'Salvar e Gerar Recibo'}</span>
-              </button>
-            </div>
-          </form>
-        </div>
+            <button
+              type="submit"
+              disabled={saving}
+              className="min-h-[48px] px-7 py-3 bg-[#1d4ed8] hover:bg-blue-800 text-white font-bold text-sm rounded-xl shadow-sm transition-all flex items-center justify-center gap-2 disabled:opacity-60"
+            >
+              <CheckCircle2 size={17} />
+              <span>{saving ? 'Gerando...' : 'Gerar Recibo'}</span>
+            </button>
+          </div>
+        </form>
       )}
 
-      {/* TAB 2: HISTÓRICO DE DOCUMENTOS */}
+      {/* ABA 2: RECIBOS SALVOS */}
       {activeTab === 'HISTORY' && (
-        <div className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6">
-          <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 border-b border-slate-100 pb-4">
-            <div>
-              <h2 className="text-base font-black text-slate-900 uppercase tracking-tight">Histórico de Documentos Emitidos</h2>
-              <p className="text-xs text-slate-500">Consulte, visualize no olhinho, envie por WhatsApp ou imprima na folha A4</p>
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 sm:p-6 space-y-5">
+          {/* Busca e Filtros Simples */}
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
+            <div className="relative flex-1 max-w-md">
+              <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+              <input
+                type="text"
+                value={searchTerm}
+                onChange={(e) => setSearchTerm(e.target.value)}
+                placeholder="Pesquisar por nome, congregação ou nº..."
+                className="w-full min-h-[42px] pl-10 pr-4 py-2 rounded-xl border border-slate-200 text-sm text-slate-800 focus:outline-none focus:border-[#1d4ed8]"
+              />
             </div>
 
-            <div className="flex flex-wrap items-center gap-3 w-full sm:w-auto">
-              <div className="relative flex-1 sm:w-64">
-                <Search size={16} className="absolute left-3 top-2.5 text-slate-400" />
-                <input
-                  type="text"
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  placeholder="Buscar por congregação, nº..."
-                  className="w-full pl-9 pr-4 py-2 rounded-xl border border-slate-200 text-xs text-slate-800 focus:outline-none focus:ring-2 focus:ring-teal-500/20"
-                />
-              </div>
-
-              <select
-                value={filterType}
-                onChange={(e) => setFilterType(e.target.value as any)}
-                className="px-3 py-2 rounded-xl border border-slate-200 text-xs font-bold text-slate-700 bg-white"
-              >
-                <option value="TODOS">Todos os Documentos</option>
-                <option value="RECEITA">Receitas Diárias</option>
-                <option value="DESPESA">Recibos de Despesa</option>
-                <option value="MEMBRO">Recibos para Membros</option>
-              </select>
+            <div className="grid grid-cols-4 sm:inline-flex bg-slate-100 p-1 rounded-xl">
+              {([
+                { id: 'TODOS', label: 'Todos' },
+                { id: 'RECEITA', label: 'Receitas' },
+                { id: 'DESPESA', label: 'Despesas' },
+                { id: 'MEMBRO', label: 'Membros' }
+              ] as const).map((tab) => (
+                <button
+                  key={tab.id}
+                  type="button"
+                  onClick={() => setFilterType(tab.id)}
+                  className={`min-h-[36px] px-3 py-1.5 rounded-lg text-xs font-semibold transition-all whitespace-nowrap ${
+                    filterType === tab.id
+                      ? 'bg-white text-slate-900 shadow-xs'
+                      : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  {tab.label}
+                </button>
+              ))}
             </div>
           </div>
 
-          {/* BARRA DE AÇÕES EM LOTE QUANDO HOUVER SELEÇÃO */}
+          {/* Barra simples para baixar foto dos recibos selecionados */}
           {selectedHistoryIds.length > 0 && (
-            <div className="bg-teal-900 text-white p-4 rounded-2xl flex flex-col sm:flex-row items-center justify-between gap-3 shadow-lg animate-in fade-in slide-in-from-top-2">
-              <div className="flex items-center gap-3">
-                <span className="w-8 h-8 rounded-xl bg-teal-500 text-slate-950 font-black flex items-center justify-center text-xs">
-                  {selectedHistoryIds.length}
-                </span>
-                <div>
-                  <h4 className="text-xs font-black uppercase tracking-wider">
-                    {selectedHistoryIds.length} {selectedHistoryIds.length === 1 ? 'Recibo Selecionado' : 'Recibos Selecionados'}
-                  </h4>
-                  <p className="text-[10px] text-teal-200">
-                    Pronto para imprimir na folha A4 preenchida sem poluição de software (3 recibos por página)
-                  </p>
-                </div>
+            <div className="bg-slate-900 text-white p-3.5 sm:p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+              <div className="text-xs sm:text-sm font-semibold">
+                {selectedHistoryIds.length} {selectedHistoryIds.length === 1 ? 'recibo selecionado' : 'recibos selecionados'}
               </div>
 
-              <div className="flex items-center gap-2 flex-wrap">
-                {/* Seletor de layout por página */}
-                <div className="flex items-center gap-1 bg-teal-950/70 p-1 rounded-xl border border-teal-700/50">
-                  <span className="text-[10px] text-teal-200 font-bold px-1.5 hidden sm:inline">Por Folha:</span>
-                  {(['2', '3', '4'] as const).map(layout => (
-                    <button
-                      key={layout}
-                      type="button"
-                      onClick={() => setMultiPrintLayout(layout)}
-                      className={`px-2 py-1 rounded-lg text-[10px] font-black transition-all ${
-                        multiPrintLayout === layout
-                          ? 'bg-white text-teal-950 shadow-xs'
-                          : 'text-teal-200 hover:bg-white/10'
-                      }`}
-                      title={`${layout} recibos por página`}
-                    >
-                      {layout}x
-                    </button>
-                  ))}
-                </div>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const selectedList = filteredReceipts.filter(r => selectedHistoryIds.includes(r.id));
-                    handlePrint('MULTI', undefined, selectedList);
-                  }}
-                  className="px-3.5 py-2 bg-white text-teal-950 hover:bg-teal-50 rounded-xl text-xs font-black uppercase tracking-wider flex items-center gap-1.5 transition-all shadow-md"
-                  title={`Imprime os ${selectedHistoryIds.length} recibos selecionados na mesma página (${multiPrintLayout} por folha)`}
-                >
-                  <Printer size={15} />
-                  <span>Imprimir ({multiPrintLayout} por Folha)</span>
-                </button>
-
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   disabled={isExportingImage}
                   onClick={async () => {
-                    const selectedList = filteredReceipts.filter(r => selectedHistoryIds.includes(r.id));
+                    const selectedList = filteredReceipts.filter((r) => selectedHistoryIds.includes(r.id));
                     for (const item of selectedList) {
                       await downloadReceiptAsImage(item);
-                      await new Promise(res => setTimeout(res, 250));
+                      await new Promise((res) => setTimeout(res, 250));
                     }
                   }}
-                  className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md"
-                  title="Baixa a foto/imagem (PNG) de cada um dos recibos selecionados"
+                  className="min-h-[40px] px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5 disabled:opacity-60"
                 >
-                  <Camera size={15} />
-                  <span>{isExportingImage ? 'Gerando Fotos...' : 'Baixar Fotos (PNG)'}</span>
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const selectedList = filteredReceipts.filter(r => selectedHistoryIds.includes(r.id));
-                    exportPDF_A4_Multi(selectedList);
-                  }}
-                  className="px-3 py-2 bg-teal-700 hover:bg-teal-600 text-white rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all"
-                  title="Baixa PDF A4 com todos os selecionados agrupados"
-                >
-                  <FileText size={15} />
-                  <span>Baixar PDF A4</span>
+                  <Camera size={14} /> {isExportingImage ? 'Baixando...' : 'Baixar Foto'}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => setSelectedHistoryIds([])}
-                  className="px-3 py-2 bg-teal-950/60 hover:bg-teal-950 text-teal-200 rounded-xl text-xs font-bold transition-all"
+                  className="min-h-[38px] px-3 py-2 text-slate-300 hover:text-white text-xs font-semibold"
                 >
-                  Desmarcar
+                  Limpar
                 </button>
               </div>
             </div>
           )}
 
           {loading ? (
-            <div className="p-12 text-center text-slate-400 text-xs">Carregando documentos...</div>
+            <div className="py-12 text-center text-slate-400 text-sm">Carregando recibos...</div>
           ) : filteredReceipts.length === 0 ? (
-            <div className="p-12 text-center text-slate-400 text-xs space-y-2">
+            <div className="py-14 text-center space-y-3">
               <Receipt size={32} className="mx-auto text-slate-300" />
-              <p>Nenhum registro encontrado no histórico.</p>
+              <p className="text-sm text-slate-500">Nenhum recibo encontrado.</p>
+              <button
+                type="button"
+                onClick={() => setActiveTab('CREATE')}
+                className="px-4 py-2 bg-[#1d4ed8] text-white rounded-xl text-xs font-bold hover:bg-blue-800"
+              >
+                Criar primeiro recibo
+              </button>
             </div>
           ) : (
-            <div className="overflow-x-auto">
-              <table className="w-full text-left text-xs text-slate-700">
-                <thead className="bg-slate-50 text-[10px] font-black uppercase tracking-wider text-slate-500 border-b border-slate-200">
-                  <tr>
-                    <th className="p-3 w-10 text-center">
-                      <button
-                        type="button"
-                        onClick={() => {
-                          if (selectedHistoryIds.length === filteredReceipts.length) {
-                            setSelectedHistoryIds([]);
-                          } else {
-                            setSelectedHistoryIds(filteredReceipts.map(r => r.id));
-                          }
-                        }}
-                        className="text-slate-600 hover:text-slate-900"
-                        title={selectedHistoryIds.length === filteredReceipts.length ? 'Desmarcar todos' : 'Selecionar todos para impressão A4 em lote'}
-                      >
-                        {selectedHistoryIds.length === filteredReceipts.length && filteredReceipts.length > 0 ? (
-                          <CheckSquare size={16} className="text-teal-700" />
-                        ) : (
-                          <Square size={16} />
-                        )}
-                      </button>
-                    </th>
-                    <th className="p-3">Nº Documento</th>
-                    <th className="p-3">Data</th>
-                    <th className="p-3">Tipo</th>
-                    <th className="p-3">Congregação / Favorecido</th>
-                    <th className="p-3">Detalhamento</th>
-                    <th className="p-3 text-right">Valor Total</th>
-                    <th className="p-3 text-center">Ações (Olhinho / Whats / Foto / A4)</th>
-                  </tr>
-                </thead>
-                <tbody className="divide-y divide-slate-100 font-medium">
-                  {filteredReceipts.map((r) => {
-                    const isSelected = selectedHistoryIds.includes(r.id);
-                    return (
-                      <tr key={r.id} className={`hover:bg-slate-50/80 transition-colors ${isSelected ? 'bg-teal-50/40' : ''}`}>
-                        <td className="p-3 text-center">
+            <>
+              {/* Lista Mobile (< 768px) */}
+              <div className="md:hidden space-y-2.5">
+                <div className="flex items-center justify-between pb-1">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      if (selectedHistoryIds.length === filteredReceipts.length) {
+                        setSelectedHistoryIds([]);
+                      } else {
+                        setSelectedHistoryIds(filteredReceipts.map((r) => r.id));
+                      }
+                    }}
+                    className="min-h-[36px] inline-flex items-center gap-2 text-xs font-semibold text-slate-600"
+                  >
+                    {selectedHistoryIds.length === filteredReceipts.length && filteredReceipts.length > 0 ? (
+                      <CheckSquare size={17} className="text-[#1d4ed8]" />
+                    ) : (
+                      <Square size={17} />
+                    )}
+                    <span>{selectedHistoryIds.length === filteredReceipts.length ? 'Desmarcar todos' : 'Selecionar vários'}</span>
+                  </button>
+                  <span className="text-xs text-slate-400">{filteredReceipts.length} recibos</span>
+                </div>
+
+                {filteredReceipts.map((r) => {
+                  const isSelected = selectedHistoryIds.includes(r.id);
+                  const typeLabel = r.type === 'RECEITA' ? 'Receita' : r.type === 'MEMBRO' ? 'Membro' : 'Despesa';
+                  const typeColor = r.type === 'RECEITA' ? 'text-emerald-700' : r.type === 'MEMBRO' ? 'text-indigo-700' : 'text-rose-700';
+
+                  return (
+                    <div
+                      key={r.id}
+                      className={`rounded-xl border p-3.5 space-y-2.5 transition-colors ${
+                        isSelected ? 'bg-blue-50/40 border-blue-300' : 'bg-white border-slate-200'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex items-start gap-2.5 min-w-0">
                           <button
                             type="button"
-                            onClick={() => {
-                              setSelectedHistoryIds(prev =>
-                                prev.includes(r.id) ? prev.filter(id => id !== r.id) : [...prev, r.id]
-                              );
-                            }}
-                            className="text-slate-600 hover:text-slate-900"
+                            onClick={() =>
+                              setSelectedHistoryIds((prev) =>
+                                prev.includes(r.id) ? prev.filter((id) => id !== r.id) : [...prev, r.id]
+                              )
+                            }
+                            className="min-w-[32px] min-h-[32px] flex items-center justify-center -ml-1 -mt-0.5 text-slate-500 shrink-0"
+                            aria-label="Selecionar recibo"
                           >
-                            {isSelected ? (
-                              <CheckSquare size={16} className="text-teal-700" />
-                            ) : (
-                              <Square size={16} />
-                            )}
+                            {isSelected ? <CheckSquare size={18} className="text-[#1d4ed8]" /> : <Square size={18} />}
                           </button>
-                        </td>
-                        <td className="p-3 font-bold text-slate-900">{r.number}</td>
-                        <td className="p-3">{new Date(r.date + 'T12:00:00').toLocaleDateString('pt-BR')}</td>
-                        <td className="p-3">
-                          <span className={`px-2.5 py-0.5 rounded-full text-[9px] font-black uppercase ${
-                            r.type === 'RECEITA' ? 'bg-teal-100 text-teal-800' : 
-                            r.type === 'MEMBRO' ? 'bg-indigo-100 text-indigo-800' : 'bg-rose-100 text-rose-800'
-                          }`}>
-                            {r.type === 'RECEITA' ? 'Receita Diária' : r.type === 'MEMBRO' ? 'Membro' : 'Despesa'}
-                          </span>
-                        </td>
-                        <td className="p-3 font-bold text-slate-900">{r.personName}</td>
-                        <td className="p-3 max-w-xs truncate text-slate-500">
-                          {r.type === 'RECEITA' && (r.tithes !== undefined || r.offerings !== undefined)
-                            ? `Dízimos: ${formatBRL(r.tithes || 0)} | Ofertas: ${formatBRL(r.offerings || 0)} | Especial: ${formatBRL(r.specialOfferings || 0)}`
-                            : r.description}
-                        </td>
-                        <td className="p-3 text-right font-black text-slate-900">{formatBRL(r.amount)}</td>
-                        <td className="p-3 text-center">
-                          <div className="flex items-center justify-center gap-1.5 flex-wrap">
-                            {/* Olhinho Button: Visualizar no Modal */}
-                            <button
-                              type="button"
-                              onClick={() => setViewingReceiptModal(r)}
-                              title="Visualizar no Olhinho (Tela Cheia com todas as opções de Impressão e WhatsApp)"
-                              className="px-2.5 py-1.5 rounded-xl bg-teal-50 text-teal-800 hover:bg-teal-700 hover:text-white transition-all font-black text-[11px] flex items-center gap-1 shadow-xs"
-                            >
-                              <Eye size={15} />
-                              <span className="hidden sm:inline">Ver</span>
-                            </button>
-
-                            {/* WhatsApp Button */}
-                            <button
-                              type="button"
-                              onClick={() => handleSendWhatsApp(r)}
-                              title="Enviar este recibo diretamente no WhatsApp"
-                              className="p-1.5 rounded-xl bg-blue-50 text-[#2D7FF9] hover:bg-[#2D7FF9] hover:text-white transition-all shadow-xs"
-                            >
-                              <MessageCircle size={15} />
-                            </button>
-
-                            {/* Baixar Foto do Recibo (PNG) */}
-                            <button
-                              type="button"
-                              onClick={() => downloadReceiptAsImage(r)}
-                              title="Baixar Foto do Recibo (Imagem PNG em alta resolução)"
-                              className="p-1.5 rounded-xl bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-all shadow-xs"
-                            >
-                              <Camera size={15} />
-                            </button>
-
-                            {/* Imprimir A4 Limpo */}
-                            <button
-                              type="button"
-                              onClick={() => handlePrint('SINGLE', r)}
-                              title="Imprimir 1 Recibo Limpo na Folha A4"
-                              className="p-1.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-[#1d4ed8] hover:text-white transition-all"
-                            >
-                              <Printer size={15} />
-                            </button>
-
-                            {/* Baixar PDF A4 */}
-                            <button
-                              type="button"
-                              onClick={() => exportPDF_A4_Single(r)}
-                              title="Baixar PDF A4 (1 Via Grande e Limpa)"
-                              className="px-2 py-1.5 rounded-xl bg-slate-100 text-slate-700 hover:bg-slate-200 transition-colors font-bold text-[10px]"
-                            >
-                              PDF A4
-                            </button>
-
-                            {/* Excluir */}
-                            <button
-                              type="button"
-                              onClick={() => handleDelete(r.id)}
-                              title="Excluir documento"
-                              className="p-1.5 rounded-xl bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white transition-colors"
-                            >
-                              <Trash2 size={14} />
-                            </button>
+                          <div className="min-w-0">
+                            <h4 className="text-sm font-bold text-slate-900 truncate">{r.personName}</h4>
+                            <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                              <span className={`font-semibold ${typeColor}`}>{typeLabel}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{new Date(r.date + 'T12:00:00').toLocaleDateString('pt-BR')}</span>
+                              <span aria-hidden="true">·</span>
+                              <span>{r.number}</span>
+                            </p>
                           </div>
-                        </td>
-                      </tr>
-                    );
-                  })}
-                </tbody>
-              </table>
-            </div>
+                        </div>
+                        <span className="text-sm font-bold text-slate-900 tabular-nums shrink-0">
+                          {formatBRL(r.amount)}
+                        </span>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-2 border-t border-slate-100">
+                        <button
+                          type="button"
+                          onClick={() => setViewingReceiptModal(r)}
+                          className="min-h-[40px] flex-1 px-3 py-2 rounded-lg bg-[#1d4ed8] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
+                        >
+                          <Eye size={14} /> Abrir Recibo
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => downloadReceiptAsImage(r)}
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+                          title="Baixar foto"
+                        >
+                          <Camera size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(r.id)}
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-rose-600 hover:bg-rose-50"
+                          title="Excluir"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+
+              {/* Tabela Desktop (>= 768px) */}
+              <div className="hidden md:block overflow-x-auto">
+                <table className="w-full text-left text-sm text-slate-700">
+                  <thead className="border-b border-slate-200 text-xs font-semibold text-slate-500">
+                    <tr>
+                      <th className="py-3 px-2 w-10 text-center">
+                        <button
+                          type="button"
+                          onClick={() => {
+                            if (selectedHistoryIds.length === filteredReceipts.length) {
+                              setSelectedHistoryIds([]);
+                            } else {
+                              setSelectedHistoryIds(filteredReceipts.map((r) => r.id));
+                            }
+                          }}
+                          className="text-slate-500 hover:text-slate-900"
+                          title="Selecionar todos para imprimir juntos"
+                        >
+                          {selectedHistoryIds.length === filteredReceipts.length && filteredReceipts.length > 0 ? (
+                            <CheckSquare size={16} className="text-[#1d4ed8]" />
+                          ) : (
+                            <Square size={16} />
+                          )}
+                        </button>
+                      </th>
+                      <th className="py-3 px-3">Nome / Congregação</th>
+                      <th className="py-3 px-3">Tipo</th>
+                      <th className="py-3 px-3">Data</th>
+                      <th className="py-3 px-3 text-right">Valor</th>
+                      <th className="py-3 px-3 text-right">Ações</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-slate-100">
+                    {filteredReceipts.map((r) => {
+                      const isSelected = selectedHistoryIds.includes(r.id);
+                      const typeLabel = r.type === 'RECEITA' ? 'Receita' : r.type === 'MEMBRO' ? 'Membro' : 'Despesa';
+                      const typeColor = r.type === 'RECEITA' ? 'text-emerald-700' : r.type === 'MEMBRO' ? 'text-indigo-700' : 'text-rose-700';
+
+                      return (
+                        <tr key={r.id} className={`hover:bg-slate-50/70 transition-colors ${isSelected ? 'bg-blue-50/30' : ''}`}>
+                          <td className="py-3 px-2 text-center">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setSelectedHistoryIds((prev) =>
+                                  prev.includes(r.id) ? prev.filter((id) => id !== r.id) : [...prev, r.id]
+                                )
+                              }
+                              className="text-slate-500 hover:text-slate-900"
+                            >
+                              {isSelected ? <CheckSquare size={16} className="text-[#1d4ed8]" /> : <Square size={16} />}
+                            </button>
+                          </td>
+                          <td className="py-3 px-3">
+                            <div className="font-semibold text-slate-900">{r.personName}</div>
+                            <div className="text-xs text-slate-500 truncate max-w-sm">
+                              {r.number} · {r.type === 'RECEITA' ? r.institutionName : r.description}
+                            </div>
+                          </td>
+                          <td className="py-3 px-3">
+                            <span className={`text-xs font-semibold ${typeColor}`}>{typeLabel}</span>
+                          </td>
+                          <td className="py-3 px-3 text-xs text-slate-600 tabular-nums">
+                            {new Date(r.date + 'T12:00:00').toLocaleDateString('pt-BR')}
+                          </td>
+                          <td className="py-3 px-3 text-right font-bold text-slate-900 tabular-nums">
+                            {formatBRL(r.amount)}
+                          </td>
+                          <td className="py-3 px-3 text-right">
+                            <div className="inline-flex items-center justify-end gap-1.5">
+                              <button
+                                type="button"
+                                onClick={() => setViewingReceiptModal(r)}
+                                className="px-3 py-1.5 rounded-lg bg-[#1d4ed8] hover:bg-blue-800 text-white text-xs font-semibold inline-flex items-center gap-1.5"
+                              >
+                                <Eye size={14} /> Abrir
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => downloadReceiptAsImage(r)}
+                                title="Baixar foto do recibo"
+                                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                              >
+                                <Camera size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => handleDelete(r.id)}
+                                title="Excluir recibo"
+                                className="p-2 rounded-lg text-slate-400 hover:text-rose-600 hover:bg-rose-50"
+                              >
+                                <Trash2 size={14} />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            </>
           )}
         </div>
       )}
 
-      {/* TAB 3: CONFIGURAR DADOS PADRÃO DO RECIBO */}
+      {/* ABA 3: ASSINATURAS E DADOS PADRÃO */}
       {activeTab === 'SETTINGS' && (
-        <form onSubmit={handleSaveQuickSettings} className="bg-white rounded-3xl border border-slate-200 shadow-sm p-6 sm:p-8 space-y-6 max-w-4xl mx-auto">
-          <div className="border-b border-slate-100 pb-4 flex justify-between items-center">
-            <div>
-              <h2 className="text-base font-black text-slate-900 uppercase tracking-tight flex items-center gap-2">
-                <Settings2 size={20} className="text-teal-600" /> Configurações Oficiais do Recibo
-              </h2>
-              <p className="text-xs text-slate-500">Defina os nomes, cargos, endereço e cidade padrão que saem em todos os recibos</p>
-            </div>
-            <button
-              type="button"
-              onClick={() => setActiveTab('CREATE')}
-              className="p-2 rounded-xl text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-            >
-              <X size={18} />
-            </button>
+        <form
+          onSubmit={handleSaveQuickSettings}
+          className="max-w-3xl bg-white rounded-2xl border border-slate-200 p-4 sm:p-8 space-y-6"
+        >
+          <div>
+            <h2 className="text-base font-bold text-slate-900">Dados Padrão e Assinatura</h2>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Estes dados são preenchidos automaticamente em todos os novos recibos.
+            </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-6">
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Nome do Tesoureiro Geral*</label>
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Nome do Tesoureiro</label>
               <input
                 type="text"
                 value={treasurerName}
                 onChange={(e) => setTreasurerName(e.target.value)}
                 required
-                placeholder="Nome do Tesoureiro"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Cargo do Tesoureiro*</label>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Cargo do Tesoureiro</label>
               <input
                 type="text"
                 value={treasurerRole}
                 onChange={(e) => setTreasurerRole(e.target.value)}
                 required
-                placeholder="Ex: Tesoureiro Geral"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Nome do Pastor / Dirigente*</label>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Nome do Pastor / Dirigente</label>
               <input
                 type="text"
                 value={pastorName}
                 onChange={(e) => setPastorName(e.target.value)}
                 required
-                placeholder="Nome do Pastor Dirigente"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm font-medium focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Cargo do Pastor*</label>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Cargo do Pastor</label>
               <input
                 type="text"
                 value={pastorRole}
                 onChange={(e) => setPastorRole(e.target.value)}
                 required
-                placeholder="Ex: Pastor Presidente / Dirigente"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Cidade e Estado Padrão*</label>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Cidade e Estado</label>
               <input
                 type="text"
                 value={city}
                 onChange={(e) => setCity(e.target.value)}
                 required
-                placeholder="Ex: Maracanaú - CE"
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            <div className="space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Nome da Instituição*</label>
+            <div>
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Nome da Igreja</label>
               <input
                 type="text"
                 value={churchSettings?.institutionName || 'Assembléia de Deus Geração Unida'}
                 onChange={(e) => churchSettings && setChurchSettings({ ...churchSettings, institutionName: e.target.value })}
                 required
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
               />
             </div>
 
-            {/* Signature Upload */}
-            <div className="sm:col-span-2 bg-slate-50 p-4 rounded-2xl border border-slate-200 space-y-4">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Minha Assinatura Digital</label>
-              
-              <div className="flex flex-col sm:flex-row sm:items-center gap-4">
-                <div className="w-40 h-20 rounded-xl bg-white border border-slate-200 flex items-center justify-center overflow-hidden p-1 shadow-sm">
-                  {currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_treasurer_signature')) ? (
-                    <img 
-                      src={currentUser?.signature || churchSettings?.treasurerSignature || (localStorage.getItem('adgu_treasurer_signature') || '')} 
-                      className="max-h-full object-contain" 
-                      alt="Assinatura" 
-                    />
-                  ) : (
-                    <span className="text-[9px] text-slate-400 font-bold">Sem assinatura</span>
-                  )}
-                </div>
-                <div className="flex items-center gap-2">
-                  <label className="px-4 py-2.5 bg-teal-600 text-white rounded-xl text-[10px] font-black cursor-pointer hover:bg-teal-700 transition-all flex items-center gap-1.5 shadow-sm">
-                    <FileText size={14} /> Anexar Foto da Assinatura
-                    <input type="file" className="hidden" accept="image/*" onChange={handleSignatureUpload} />
-                  </label>
-                  {(currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_treasurer_signature'))) && (
-                    <button 
-                      type="button" 
-                      onClick={handleSignatureRemove}
-                      className="px-3 py-2.5 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl text-[10px] font-black transition-all"
-                    >
-                      Remover
-                    </button>
-                  )}
-                </div>
-              </div>
-              <p className="text-[9px] text-slate-500 font-medium">Basta tirar uma foto da sua assinatura no papel. O sistema remove o fundo da foto automaticamente e deixa apenas a assinatura nítida para recibos e relatórios.</p>
-            </div>
-
-            <div className="sm:col-span-2 space-y-1">
-              <label className="text-[10px] font-black text-slate-600 uppercase tracking-wider block">Endereço da Sede (Impresso no Cabeçalho)*</label>
+            <div className="sm:col-span-2">
+              <label className="text-xs font-semibold text-slate-600 block mb-1.5">Endereço da Sede</label>
               <input
                 type="text"
                 value={churchSettings?.address || 'Rua 12 de Outubro, 779 - Parque Tijuca - Maracanaú - CE'}
                 onChange={(e) => churchSettings && setChurchSettings({ ...churchSettings, address: e.target.value })}
                 required
-                className="w-full px-4 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-xs font-bold focus:border-teal-500 outline-none"
+                className="w-full min-h-[44px] px-3.5 py-2.5 rounded-xl border border-slate-200 text-slate-900 text-sm focus:border-[#1d4ed8] outline-none"
               />
+            </div>
+
+            {/* Assinaturas digitais sem fundo */}
+            <div className="sm:col-span-2 pt-3 border-t border-slate-100 space-y-3">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <label className="text-xs font-bold text-slate-800 block">Assinaturas cadastradas (sem fundo)</label>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Use o editor para tirar foto, remover o fundo do papel e ajustar a nitidez.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => window.dispatchEvent(new CustomEvent('change-view', { detail: 'SIGNATURES' }))}
+                  className="min-h-[42px] px-4 py-2 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 shrink-0"
+                >
+                  <PenTool size={14} /> Cadastrar / Editar Assinaturas
+                </button>
+              </div>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">Tesoureiro</span>
+                  <div className="h-14 w-full flex items-center justify-center">
+                    {currentUser?.signature || churchSettings?.treasurerSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_treasurer_signature')) ? (
+                      <img
+                        src={currentUser?.signature || churchSettings?.treasurerSignature || (localStorage.getItem('adgu_treasurer_signature') || '')}
+                        className="max-h-full max-w-full object-contain"
+                        alt="Assinatura Tesoureiro"
+                      />
+                    ) : (
+                      <span className="text-xs text-slate-400">Não cadastrada</span>
+                    )}
+                  </div>
+                </div>
+
+                <div className="rounded-xl bg-slate-50 border border-slate-200 p-3 flex flex-col items-center justify-between gap-2">
+                  <span className="text-[11px] font-semibold text-slate-600">Pastor / Dirigente</span>
+                  <div className="h-14 w-full flex items-center justify-center">
+                    {churchSettings?.pastorSignature || (typeof localStorage !== 'undefined' && localStorage.getItem('adgu_pastor_signature')) ? (
+                      <img
+                        src={churchSettings?.pastorSignature || (localStorage.getItem('adgu_pastor_signature') || '')}
+                        className="max-h-full max-w-full object-contain"
+                        alt="Assinatura Pastor"
+                      />
+                    ) : (
+                      <span className="text-xs text-slate-400">Não cadastrada</span>
+                    )}
+                  </div>
+                </div>
+              </div>
             </div>
           </div>
 
-          <div className="pt-4 border-t border-slate-100 flex justify-end gap-3">
+          <div className="pt-4 border-t border-slate-100 flex flex-col-reverse sm:flex-row justify-end gap-2.5">
             <button
               type="button"
               onClick={() => setActiveTab('CREATE')}
-              className="px-5 py-2.5 rounded-xl border border-slate-200 text-xs font-bold text-slate-600 hover:bg-slate-50"
+              className="min-h-[44px] px-5 py-2.5 rounded-xl border border-slate-200 text-xs font-semibold text-slate-600 hover:bg-slate-50"
             >
-              Cancelar
+              Voltar
             </button>
             <button
               type="submit"
               disabled={savingSettings}
-              className="px-6 py-2.5 rounded-xl bg-teal-700 hover:bg-teal-800 text-white text-xs font-black uppercase tracking-wider shadow-md"
+              className="min-h-[44px] px-6 py-2.5 rounded-xl bg-[#1d4ed8] hover:bg-blue-800 text-white text-xs font-bold"
             >
-              {savingSettings ? 'Salvando...' : 'Salvar Alterações como Padrão'}
+              {savingSettings ? 'Salvando...' : 'Salvar Padrão'}
             </button>
           </div>
         </form>
       )}
 
-      {/* MODAL OFICIAL DO OLHINHO: VISUALIZAÇÃO AMPLIADA DO RECIBO, IMPRESSÃO A4 LIMPA E WHATSAPP */}
+      {/* MODAL SIMPLES DE VISUALIZAÇÃO E DOWNLOAD DA FOTO DO RECIBO */}
       {viewingReceiptModal && (
-        <div className="fixed inset-0 z-[250] bg-slate-950/85 backdrop-blur-md overflow-y-auto p-2 sm:p-4 md:p-6 flex flex-col items-center animate-in fade-in duration-200">
-          {/* Barra Superior Principal */}
-          <div className="bg-slate-900 border border-slate-800 text-white w-full max-w-5xl rounded-3xl p-4 shadow-2xl flex flex-col md:flex-row justify-between items-start md:items-center gap-3 sticky top-2 z-30">
-            <div className="flex items-center gap-3">
-              <div className="w-10 h-10 rounded-2xl bg-teal-500/20 text-teal-400 flex items-center justify-center font-black">
-                <Eye size={22} />
-              </div>
-              <div>
-                <div className="flex items-center gap-2">
-                  <span className="text-[10px] font-black text-teal-400 uppercase tracking-widest">VISUALIZAÇÃO OFICIAL NO OLHINHO</span>
-                  <span className="bg-teal-900/80 text-teal-300 text-[10px] font-black px-2.5 py-0.5 rounded-full border border-teal-500/40">
-                    {viewingReceiptModal.number}
-                  </span>
+        <div className="fixed inset-0 z-[250] bg-slate-950/75 backdrop-blur-sm overflow-y-auto p-2 sm:p-6 flex flex-col items-center">
+          <div className="w-full max-w-xl bg-white rounded-2xl shadow-2xl overflow-hidden my-auto border border-slate-200">
+            {/* Topo Limpo */}
+            <div className="p-4 sm:p-5 border-b border-slate-200 space-y-4">
+              <div className="flex items-start justify-between gap-3">
+                <div className="min-w-0">
+                  <h3 className="text-base sm:text-lg font-bold text-slate-900 truncate">
+                    {viewingReceiptModal.type === 'RECEITA'
+                      ? 'Receita do Culto'
+                      : viewingReceiptModal.type === 'MEMBRO'
+                      ? 'Recibo de Membro'
+                      : 'Recibo de Despesa'}
+                  </h3>
+                  <p className="text-xs text-slate-500 mt-0.5 flex items-center gap-1.5 flex-wrap">
+                    <span className="font-semibold text-slate-800">{viewingReceiptModal.personName}</span>
+                    <span aria-hidden="true">·</span>
+                    <span className="font-bold text-[#1d4ed8] tabular-nums">{formatBRL(viewingReceiptModal.amount)}</span>
+                    <span aria-hidden="true">·</span>
+                    <span>{viewingReceiptModal.number}</span>
+                  </p>
                 </div>
-                <h3 className="text-sm font-bold text-slate-100 flex items-center gap-2">
-                  <span>{viewingReceiptModal.personName}</span>
-                  <span className="text-slate-400 font-normal">|</span>
-                  <span className="text-teal-300 font-black">{formatBRL(viewingReceiptModal.amount)}</span>
-                </h3>
-              </div>
-            </div>
 
-            <div className="flex items-center gap-2 flex-wrap w-full md:w-auto justify-end">
-              {/* Baixar Foto (PNG) */}
+                <button
+                  type="button"
+                  onClick={() => setViewingReceiptModal(null)}
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl text-slate-500 hover:text-slate-900 hover:bg-slate-100 shrink-0"
+                  title="Fechar"
+                >
+                  <X size={20} />
+                </button>
+              </div>
+
+              {/* Opção única de download: Baixar Foto */}
               <button
                 type="button"
                 disabled={isExportingImage}
                 onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
-                className="px-3.5 py-2 bg-emerald-600 hover:bg-emerald-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md"
-                title="Baixar este recibo como Foto/Imagem (PNG em alta resolução) para sua galeria ou enviar como imagem"
+                className="w-full min-h-[48px] px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 shadow-sm"
               >
-                <Camera size={16} />
-                <span>{isExportingImage ? 'Gerando Foto...' : 'Baixar Foto (PNG)'}</span>
-              </button>
-
-              {/* WhatsApp Button */}
-              <button
-                type="button"
-                onClick={() => handleSendWhatsApp(viewingReceiptModal)}
-                className="px-3.5 py-2 bg-[#2D7FF9] hover:bg-blue-500 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md"
-                title="Mandar este recibo diretamente para o WhatsApp do irmão ou tesoureiro"
-              >
-                <MessageCircle size={16} />
-                <span>Enviar no WhatsApp</span>
-              </button>
-
-              {/* Copiar Texto */}
-              <button
-                type="button"
-                onClick={() => handleCopyWhatsApp(viewingReceiptModal)}
-                className="px-3 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 rounded-xl text-xs font-bold flex items-center gap-1.5 transition-all border border-slate-700"
-                title="Copiar texto detalhado do recibo para colar no WhatsApp ou e-mail"
-              >
-                {copiedWhatsApp ? <Check size={16} className="text-emerald-400" /> : <Copy size={16} />}
-                <span>{copiedWhatsApp ? 'Copiado!' : 'Copiar Texto'}</span>
-              </button>
-
-              {/* Botão de Impressão Direta A4 */}
-              <button
-                type="button"
-                onClick={() => handlePrint('SINGLE', viewingReceiptModal)}
-                className="px-4 py-2 bg-[#1d4ed8] hover:bg-blue-600 text-white rounded-xl text-xs font-black flex items-center gap-1.5 transition-all shadow-md uppercase tracking-wider"
-                title="Imprime apenas o recibo em Folha A4 limpa sem barras ou cabeçalhos do site"
-              >
-                <Printer size={16} />
-                <span>Imprimir A4</span>
-              </button>
-
-              {/* Fechar Modal */}
-              <button
-                type="button"
-                onClick={() => setViewingReceiptModal(null)}
-                className="p-2 text-slate-400 hover:text-white rounded-xl hover:bg-slate-800 transition-colors"
-                title="Fechar Visualização"
-              >
-                <X size={20} />
-              </button>
-            </div>
-          </div>
-
-          {/* Barra Secundária: Modos de Impressão na A4 e Downloads de PDF */}
-          <div className="w-full max-w-5xl bg-white border border-slate-200 rounded-2xl p-3 my-3 shadow-md flex flex-wrap items-center justify-between gap-3 text-xs sticky top-[76px] z-20">
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-black text-slate-800 text-[10px] uppercase tracking-wider flex items-center gap-1 mr-1">
-                <Printer size={14} className="text-teal-700" /> Formatos de Recibo:
-              </span>
-              <button
-                type="button"
-                onClick={() => setModalMode('SMALL')}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  modalMode === 'SMALL'
-                    ? 'bg-emerald-800 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-                title="Tamanho pequeno normal / comprovante padrão - Ideal para baixar foto e enviar"
-              >
-                Recibo Pequeno (Foto/Comprovante)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalMode('SINGLE');
-                  handlePrint('SINGLE', viewingReceiptModal);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  modalMode === 'SINGLE'
-                    ? 'bg-slate-900 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-                title="Imprime 1 recibo em folha A4 limpa sem poluição de software"
-              >
-                1 Recibo Grande (A4 Limpa)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalMode('2VIAS');
-                  handlePrint('2VIAS', viewingReceiptModal);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  modalMode === '2VIAS'
-                    ? 'bg-teal-800 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-                title="Imprime 2 vias na mesma folha A4 separadas por linha de corte"
-              >
-                2 Vias em A4 (Com Picote)
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setModalMode('MULTI');
-                  handlePrint('MULTI', viewingReceiptModal);
-                }}
-                className={`px-3 py-1.5 rounded-lg text-xs font-bold transition-all ${
-                  modalMode === 'MULTI'
-                    ? 'bg-teal-900 text-white shadow-xs'
-                    : 'bg-slate-100 text-slate-700 hover:bg-slate-200'
-                }`}
-                title="Folha A4 preenchida com 3 vias/recibos para economia de papel"
-              >
-                3 por Folha A4 (Preenchida)
+                <Camera size={18} />
+                <span>{isExportingImage ? 'Gerando foto...' : 'Baixar Foto'}</span>
               </button>
             </div>
 
-            <div className="flex items-center gap-1.5 flex-wrap">
-              <span className="font-black text-slate-500 text-[10px] uppercase tracking-wider mr-1">
-                Baixar PDF:
-              </span>
-              <button
-                type="button"
-                onClick={() => exportPDF_A4_Single(viewingReceiptModal)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] transition-all"
-                title="PDF com 1 recibo grande ocupando a folha A4"
-              >
-                PDF A4 (1 Via)
-              </button>
-              <button
-                type="button"
-                onClick={() => exportPDF_A4_2Vias(viewingReceiptModal)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] transition-all"
-                title="PDF com 2 vias na folha A4 com picote"
-              >
-                PDF A4 (2 Vias)
-              </button>
-              <button
-                type="button"
-                onClick={() => exportPDF_A4_3Vias(viewingReceiptModal)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] transition-all"
-                title="PDF com folha A4 preenchida com 3 vias"
-              >
-                PDF A4 (3 Vias)
-              </button>
-              <button
-                type="button"
-                onClick={() => exportPDF_A5(viewingReceiptModal)}
-                className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[11px] transition-all"
-                title="PDF formato A5 paisagem"
-              >
-                PDF A5
-              </button>
+            {/* Pré-visualização do Recibo */}
+            <div className="p-3 sm:p-6 bg-slate-50 overflow-x-auto flex justify-center">
+              {renderCard(viewingReceiptModal, 'COMPROVANTE OFICIAL', 'SMALL')}
             </div>
-          </div>
-
-          {/* CORPO DO RECIBO: SIMULAÇÃO REALISTA DA FOLHA A4 OU FORMATO COMPACTO */}
-          <div className="w-full max-w-4xl bg-white rounded-3xl shadow-2xl p-4 sm:p-8 my-4 border border-slate-300">
-            {modalMode === 'SMALL' && (
-              <div className="space-y-4">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-2">
-                  <div className="text-[10px] font-bold text-slate-500 uppercase tracking-widest">
-                    Formato Recibo Pequeno / Comprovante Normal
-                  </div>
-                  <button
-                    type="button"
-                    disabled={isExportingImage}
-                    onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
-                    className="px-3 py-1 bg-emerald-600 hover:bg-emerald-500 text-white rounded-lg text-xs font-black flex items-center gap-1 shadow-xs"
-                  >
-                    <Camera size={14} />
-                    <span>Baixar Foto (PNG)</span>
-                  </button>
-                </div>
-                <div className="flex justify-center p-2">
-                  {renderCard(viewingReceiptModal, 'COMPROVANTE OFICIAL', 'SMALL')}
-                </div>
-              </div>
-            )}
-
-            {modalMode === 'SINGLE' && (
-              <div>
-                <div className="mb-4 text-center text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-100 pb-2">
-                  Pré-visualização da Folha A4 Completa (1 Recibo Oficial Limpo)
-                </div>
-                {renderCard(viewingReceiptModal, 'VIA ÚNICA OFICIAL - IGREJA / TESOURARIA', 'LARGE')}
-              </div>
-            )}
-
-            {modalMode === '2VIAS' && (
-              <div className="space-y-6">
-                <div className="text-center text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-100 pb-2">
-                  Pré-visualização da Folha A4 com 2 Vias (Com Picote)
-                </div>
-                {renderCard(viewingReceiptModal, '1ª VIA - IGREJA / TESOURARIA', 'NORMAL')}
-                <div className="text-center text-xs text-slate-400 border-b border-dashed border-slate-400 py-1 select-none">
-                  - - - - - - - - - - - - - - - - - - - - ✂ Destaque / Corte Aqui - - - - - - - - - - - - - - - - - - - -
-                </div>
-                {renderCard(viewingReceiptModal, viewingReceiptModal.type === 'DESPESA' ? '2ª VIA - FAVORECIDO' : viewingReceiptModal.type === 'MEMBRO' ? '2ª VIA - MEMBRO' : '2ª VIA - ARQUIVO', 'NORMAL')}
-              </div>
-            )}
-
-            {modalMode === 'MULTI' && (
-              <div className="space-y-4">
-                <div className="text-center text-[10px] font-bold text-slate-400 uppercase tracking-widest border-b border-slate-100 pb-2">
-                  Pré-visualização da Folha A4 Preenchida com 3 Recibos (Econômico)
-                </div>
-                {renderCard(viewingReceiptModal, '1ª VIA - TESOURARIA', 'COMPACT')}
-                <div className="text-center text-[10px] text-slate-400 border-b border-dashed border-slate-400 py-0.5 select-none">
-                  - - - - - - - - - - - - - - - - - - - - ✂ Corte Aqui - - - - - - - - - - - - - - - - - - - -
-                </div>
-                {renderCard(viewingReceiptModal, '2ª VIA - DIRETORIA', 'COMPACT')}
-                <div className="text-center text-[10px] text-slate-400 border-b border-dashed border-slate-400 py-0.5 select-none">
-                  - - - - - - - - - - - - - - - - - - - - ✂ Corte Aqui - - - - - - - - - - - - - - - - - - - -
-                </div>
-                {renderCard(viewingReceiptModal, '3ª VIA - ARQUIVO CONTÁBIL', 'COMPACT')}
-              </div>
-            )}
           </div>
         </div>
       )}
 
       {/* MODAL DE CONFIRMAÇÃO DE EXCLUSÃO DE RECIBO */}
       {confirmDeleteId && (
-        <div className="fixed inset-0 z-[300] bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4 animate-in fade-in duration-200">
-          <div className="bg-white rounded-[2.5rem] max-w-md w-full p-8 space-y-6 shadow-2xl border border-slate-100 animate-in zoom-in-95">
-            <div className="w-16 h-16 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center">
-              <Trash2 size={32} />
-            </div>
+        <div className="fixed inset-0 z-[300] bg-slate-950/50 backdrop-blur-sm flex items-center justify-center p-4">
+          <div className="bg-white rounded-2xl max-w-sm w-full p-6 space-y-5 shadow-2xl border border-slate-200">
             <div>
-              <h3 className="text-xl font-black text-slate-900 uppercase tracking-tight">Excluir Recibo</h3>
-              <p className="text-sm text-slate-500 mt-2 leading-relaxed">
-                Deseja realmente excluir este recibo do histórico? Esta ação removerá o documento da listagem.
+              <h3 className="text-base font-bold text-slate-900">Excluir recibo?</h3>
+              <p className="text-sm text-slate-500 mt-1.5">
+                Este recibo será removido do histórico. Essa ação não pode ser desfeita.
               </p>
             </div>
-            <div className="flex gap-3">
+            <div className="flex gap-2.5">
               <button
                 type="button"
                 onClick={() => setConfirmDeleteId(null)}
-                className="flex-1 py-4 bg-slate-100 text-slate-600 rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-slate-200 transition-all"
+                className="flex-1 min-h-[44px] py-2.5 bg-slate-100 text-slate-700 rounded-xl font-semibold text-xs hover:bg-slate-200"
               >
                 Cancelar
               </button>
               <button
                 type="button"
                 onClick={confirmDeleteReceipt}
-                className="flex-1 py-4 bg-rose-600 text-white rounded-2xl font-black text-[10px] uppercase tracking-widest hover:bg-rose-700 shadow-lg shadow-rose-100 transition-all"
+                className="flex-1 min-h-[44px] py-2.5 bg-rose-600 text-white rounded-xl font-bold text-xs hover:bg-rose-700"
               >
-                Sim, Excluir
+                Excluir
               </button>
             </div>
           </div>

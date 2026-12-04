@@ -33,12 +33,17 @@ import {
   Download,
   Camera,
   Sparkles,
+  Church,
+  Building2,
 } from 'lucide-react';
 import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import {
   buildConsolidatedReportPDF,
   buildNormalReportPDF,
+  buildOfficialReportPDF,
   consolidateFinancialData,
+  consolidateCongregationMonth,
+  convertCongregationConsolidatedToOfficialReport,
   formatBRL,
   formatConsolidatedReportText,
   formatNormalReportText,
@@ -92,7 +97,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
     String(now.getMonth() + 1).padStart(2, '0')
   );
   const [filterYear, setFilterYear] = useState<string>(String(now.getFullYear()));
-  const [allCompetences, setAllCompetences] = useState<boolean>(false);
+  const [allCompetences, setAllCompetences] = useState<boolean>(true);
   const [selectedInstitution, setSelectedInstitution] = useState<string>(
     session.role === 'ADMIN' ? 'ALL' : session.institution
   );
@@ -130,6 +135,9 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
     reason: string;
   } | null>(null);
 
+  // Modal de visualização do Consolidado Mensal da Congregação (juntar semanas)
+  const [viewingCongregationConsolidated, setViewingCongregationConsolidated] = useState<boolean>(false);
+
   useEffect(() => {
     if (statusMessage) {
       const timer = setTimeout(() => setStatusMessage(null), 5000);
@@ -151,6 +159,17 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       setTransactions(allTxs || []);
       setChurchSettings(settingsData || null);
       setUsersList(usersData || []);
+
+      // Limpa competência temporária após envio, mantendo todos os relatórios visíveis
+      const lastComp = sessionStorage.getItem('adgu_last_competence');
+      if (lastComp && lastComp.includes('/')) {
+        const [m, y] = lastComp.split('/');
+        if (m && y) {
+          setFilterMonth(m.padStart(2, '0'));
+          setFilterYear(y);
+        }
+        sessionStorage.removeItem('adgu_last_competence');
+      }
     } catch (err) {
       console.error('Erro ao buscar relatórios:', err);
     } finally {
@@ -191,6 +210,31 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
     if (allCompetences) return 'TODAS AS COMPETÊNCIAS';
     return `${filterMonth}/${filterYear}`;
   }, [allCompetences, filterMonth, filterYear]);
+
+  const totalAccessibleReports = useMemo(() => {
+    return reports.filter((r) => {
+      if (r.deletedAt) return false;
+      if (session.role !== 'ADMIN') {
+        const userInst = (session.institution || '').trim().toLowerCase();
+        const repInst = (r.institutionName || '').trim().toLowerCase();
+        return repInst === userInst || r.userId === session.id;
+      }
+      return true;
+    }).length;
+  }, [reports, session]);
+
+  const hasActiveFilters =
+    !allCompetences ||
+    (session.role === 'ADMIN' && selectedInstitution !== 'ALL') ||
+    filterStatus !== 'TODOS' ||
+    searchTerm.trim() !== '';
+
+  const handleResetFilters = () => {
+    setAllCompetences(true);
+    setSelectedInstitution(session.role === 'ADMIN' ? 'ALL' : session.institution);
+    setFilterStatus('TODOS');
+    setSearchTerm('');
+  };
 
   // Filtered reports for Normal List
   const filteredReports = useMemo(() => {
@@ -309,6 +353,30 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
     churchSettings,
     usersList,
   ]);
+
+  // Consolidado do Mês da Congregação (juntando semanas)
+  const congregationMonthConsolidated = useMemo(() => {
+    const inst =
+      session.role === 'ADMIN' && selectedInstitution !== 'ALL'
+        ? selectedInstitution
+        : session.institution;
+    return consolidateCongregationMonth({
+      reports,
+      institutionName: inst,
+      competence: competenceLabel,
+      settings: churchSettings,
+      users: usersList,
+      applyZeroing: true,
+    });
+  }, [reports, session, selectedInstitution, competenceLabel, churchSettings, usersList]);
+
+  const handleDownloadCongregationConsolidatedPDF = async () => {
+    const officialData = convertCongregationConsolidatedToOfficialReport(congregationMonthConsolidated, churchSettings);
+    const doc = buildOfficialReportPDF(officialData, churchSettings);
+    const safeUnit = congregationMonthConsolidated.institutionName.replace(/[^a-zA-Z0-9_-]/g, '_');
+    const safeComp = competenceLabel.replace(/[^a-zA-Z0-9_-]/g, '_');
+    doc.save(`ADGU_Consolidado_${safeUnit}_${safeComp}.pdf`);
+  };
 
   // Actions
   const handleUpdateCompetence = async (reportId: string, newComp: string) => {
@@ -551,86 +619,97 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       )}
 
       {/* Cabeçalho Principal e Ações Rápidas */}
-      <div className="bg-white p-5 sm:p-6 rounded-[2rem] border border-slate-200/80 shadow-sm flex flex-col gap-5 print:hidden">
-        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4">
-          <div className="flex items-center gap-3.5">
-            <div className="p-3 bg-[#1d4ed8] rounded-2xl text-white shadow-md shadow-blue-100">
-              <FileText size={22} />
+      <div className="bg-white p-4 sm:p-6 rounded-2xl sm:rounded-[2rem] border border-slate-200/80 shadow-sm flex flex-col gap-4 sm:gap-5 print:hidden">
+        <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-3.5 sm:gap-4">
+          <div className="flex items-center gap-3">
+            <div className="p-2.5 sm:p-3 bg-[#1d4ed8] rounded-2xl text-white shadow-md shadow-blue-100 shrink-0">
+              <FileText size={20} />
             </div>
-            <div>
-              <h2 className="text-lg sm:text-xl font-black text-slate-900 uppercase tracking-tight">
+            <div className="min-w-0">
+              <h2 className="text-base sm:text-xl font-black text-slate-900 uppercase tracking-tight leading-snug">
                 {activeTab === 'CONSOLIDATED_ADM'
-                  ? 'Relatório Financeiro Geral Consolidado (ADM)'
-                  : 'Relatórios Financeiros das Congregações'}
+                  ? 'Relatório Geral Consolidado (ADM)'
+                  : 'Relatórios Financeiros'}
               </h2>
-              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-widest mt-0.5">
+              <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wider mt-0.5 leading-snug">
                 {activeTab === 'CONSOLIDATED_ADM'
-                  ? 'Visão consolidada do Administrador com Superávit ou Déficit'
-                  : 'Relatórios mensais de fechamento com Entradas, Saídas e Saldos de Caixa'}
+                  ? 'Visão consolidada do Administrador'
+                  : 'Fechamentos com Entradas, Saídas e Saldos'}
               </p>
             </div>
           </div>
 
-          <div className="flex flex-wrap items-center gap-2.5">
+          <div className="flex flex-col sm:flex-row sm:flex-wrap items-stretch sm:items-center gap-2">
             {/* Alternador exclusivo para o ADMIN */}
             {session.role === 'ADMIN' && (
-              <div className="flex bg-slate-100 p-1 rounded-xl border border-slate-200">
+              <div className="grid grid-cols-2 sm:flex bg-slate-100 p-1 rounded-xl border border-slate-200">
                 <button
                   type="button"
                   onClick={() => setActiveTab('NORMAL')}
-                  className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${
+                  className={`min-h-[40px] px-3 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
                     activeTab === 'NORMAL'
                       ? 'bg-white text-[#1d4ed8] shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  📋 Relatórios Normais
+                  Normais
                 </button>
                 <button
                   type="button"
                   onClick={() => setActiveTab('CONSOLIDATED_ADM')}
-                  className={`px-3 py-1.5 rounded-lg text-[9px] font-black uppercase tracking-wider transition-all ${
+                  className={`min-h-[40px] px-3 py-2 rounded-lg text-[10px] font-black uppercase tracking-wider transition-all ${
                     activeTab === 'CONSOLIDATED_ADM'
                       ? 'bg-[#1d4ed8] text-white shadow-sm'
                       : 'text-slate-600 hover:text-slate-900'
                   }`}
                 >
-                  🏛️ Consolidado Geral (ADM)
+                  Consolidado ADM
                 </button>
               </div>
             )}
 
-            <button
-              type="button"
-              onClick={() => {
-                window.dispatchEvent(new CustomEvent('change-view', { detail: 'REPORT_NEW' }));
-              }}
-              className="flex items-center gap-2 px-4 py-2.5 bg-[#1d4ed8] text-white rounded-xl text-[10px] font-black uppercase tracking-widest hover:bg-blue-800 transition-all shadow-sm"
-            >
-              <FilePlus size={15} /> Novo Relatório
-            </button>
-
-            {onGoToTrash && session.role === 'ADMIN' && (
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
-                onClick={onGoToTrash}
-                className="flex items-center gap-2 px-3.5 py-2.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-widest hover:text-rose-600 hover:border-rose-200 transition-all"
-                title="Lixeira"
+                onClick={() => {
+                  window.dispatchEvent(new CustomEvent('change-view', { detail: 'REPORT_NEW' }));
+                }}
+                className="min-h-[44px] flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2.5 bg-[#1d4ed8] text-white rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale"
               >
-                <Trash2 size={15} /> Lixeira
+                <FilePlus size={15} className="shrink-0" /> Novo Relatório
               </button>
-            )}
+
+              <button
+                type="button"
+                onClick={() => setViewingCongregationConsolidated(true)}
+                className="min-h-[44px] flex items-center justify-center gap-1.5 px-3.5 sm:px-4 py-2.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-[10px] font-black uppercase tracking-wider transition-all shadow-sm active-scale"
+                title="Juntar todas as semanas do mês desta congregação em um único relatório consolidado"
+              >
+                <Church size={15} className="shrink-0" /> Consolidado Mês
+              </button>
+
+              {onGoToTrash && session.role === 'ADMIN' && (
+                <button
+                  type="button"
+                  onClick={onGoToTrash}
+                  className="col-span-2 sm:col-span-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3.5 py-2.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl text-[10px] font-black uppercase tracking-wider hover:text-rose-600 hover:border-rose-200 transition-all active-scale"
+                  title="Lixeira"
+                >
+                  <Trash2 size={15} /> Lixeira
+                </button>
+              )}
+            </div>
           </div>
         </div>
 
         {/* Barra de Filtros */}
-        <div className="flex flex-wrap items-center justify-between gap-3 pt-4 border-t border-slate-100">
-          <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-col sm:flex-row sm:flex-wrap sm:items-center justify-between gap-2.5 sm:gap-3 pt-3.5 border-t border-slate-100">
+          <div className="grid grid-cols-1 sm:flex sm:flex-wrap items-stretch sm:items-center gap-2.5 flex-1">
             {/* Seletor de Competência */}
-            <div className="flex items-center gap-2 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
-              <Calendar size={15} className="text-[#1d4ed8]" />
-              <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">
-                Competência:
+            <div className="min-h-[44px] flex items-center gap-2 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
+              <Calendar size={15} className="text-[#1d4ed8] shrink-0" />
+              <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 shrink-0">
+                Mês:
               </span>
               <select
                 value={allCompetences ? 'ALL' : filterMonth}
@@ -642,7 +721,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                     setFilterMonth(e.target.value);
                   }
                 }}
-                className="bg-transparent text-[11px] font-black uppercase text-slate-900 outline-none cursor-pointer"
+                className="flex-1 sm:flex-none bg-transparent text-xs font-black uppercase text-slate-900 outline-none cursor-pointer"
               >
                 {MONTHS_LIST.map((m) => (
                   <option key={m.value} value={m.value}>
@@ -658,7 +737,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                   <select
                     value={filterYear}
                     onChange={(e) => setFilterYear(e.target.value)}
-                    className="bg-transparent text-[11px] font-black uppercase text-slate-900 outline-none cursor-pointer"
+                    className="bg-transparent text-xs font-black uppercase text-slate-900 outline-none cursor-pointer"
                   >
                     {availableYears.map((yr) => (
                       <option key={yr} value={yr}>
@@ -672,15 +751,15 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
 
             {/* Filtro de Congregação (para ADMIN) */}
             {session.role === 'ADMIN' && activeTab === 'NORMAL' && (
-              <div className="flex items-center gap-2 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
-                <Filter size={14} className="text-slate-500" />
-                <span className="text-[9px] font-black uppercase tracking-widest text-slate-500">
-                  Congregação:
+              <div className="min-h-[44px] flex items-center gap-2 bg-slate-50 px-3.5 py-2 rounded-xl border border-slate-200">
+                <Filter size={14} className="text-slate-500 shrink-0" />
+                <span className="text-[10px] font-black uppercase tracking-wider text-slate-500 shrink-0">
+                  Igreja:
                 </span>
                 <select
                   value={selectedInstitution}
                   onChange={(e) => setSelectedInstitution(e.target.value)}
-                  className="bg-transparent text-[10px] font-black uppercase text-slate-900 outline-none cursor-pointer max-w-[180px] truncate"
+                  className="flex-1 bg-transparent text-xs font-black uppercase text-slate-900 outline-none cursor-pointer sm:max-w-[180px] truncate"
                 >
                   <option value="ALL">Todas as Congregações</option>
                   {availableInstitutions.map((inst) => (
@@ -697,7 +776,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               <select
                 value={filterStatus}
                 onChange={(e) => setFilterStatus(e.target.value as any)}
-                className="bg-slate-50 border border-slate-200 text-[10px] font-black uppercase text-slate-700 px-3 py-2 rounded-xl outline-none cursor-pointer"
+                className="min-h-[44px] bg-slate-50 border border-slate-200 text-xs font-black uppercase text-slate-700 px-3.5 py-2 rounded-xl outline-none cursor-pointer"
               >
                 <option value="TODOS">Todos os Status</option>
                 <option value="APROVADO">Aprovados</option>
@@ -706,31 +785,43 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               </select>
             )}
 
-            {/* Busca textual */}
+            {/* Busca textual + Atualizar */}
             {activeTab === 'NORMAL' && (
-              <div className="relative">
-                <Search size={14} className="absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="text"
-                  placeholder="Buscar relatório..."
-                  value={searchTerm}
-                  onChange={(e) => setSearchTerm(e.target.value)}
-                  className="pl-8 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-[10px] font-bold text-slate-900 outline-none focus:border-[#1d4ed8] w-40 sm:w-56"
-                />
+              <div className="flex items-center gap-2">
+                <div className="relative flex-1 sm:w-56">
+                  <Search size={15} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-slate-400" />
+                  <input
+                    type="text"
+                    placeholder="Buscar relatório..."
+                    value={searchTerm}
+                    onChange={(e) => setSearchTerm(e.target.value)}
+                    className="w-full min-h-[44px] pl-9 pr-3 py-2 bg-slate-50 border border-slate-200 rounded-xl text-xs font-bold text-slate-900 outline-none focus:bg-white focus:border-[#1d4ed8]"
+                  />
+                </div>
+                <button
+                  type="button"
+                  onClick={fetchAllData}
+                  className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-50 text-slate-600 border border-slate-200 rounded-xl hover:bg-blue-50 hover:text-[#1d4ed8] transition-all shrink-0 active-scale"
+                  title="Atualizar dados"
+                >
+                  <RefreshCw size={16} className={loading ? 'animate-spin text-[#1d4ed8]' : ''} />
+                </button>
               </div>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            <button
-              type="button"
-              onClick={fetchAllData}
-              className="p-2.5 bg-slate-50 text-slate-600 border border-slate-200 rounded-xl hover:bg-blue-50 hover:text-[#1d4ed8] transition-all"
-              title="Atualizar dados"
-            >
-              <RefreshCw size={15} className={loading ? 'animate-spin text-[#1d4ed8]' : ''} />
-            </button>
-          </div>
+          {activeTab !== 'NORMAL' && (
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={fetchAllData}
+                className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-50 text-slate-600 border border-slate-200 rounded-xl hover:bg-blue-50 hover:text-[#1d4ed8] transition-all active-scale"
+                title="Atualizar dados"
+              >
+                <RefreshCw size={16} className={loading ? 'animate-spin text-[#1d4ed8]' : ''} />
+              </button>
+            </div>
+          )}
         </div>
       </div>
 
@@ -739,10 +830,23 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       {/* ============================================================== */}
       {activeTab === 'NORMAL' && (
         <div className="space-y-4">
-          <div className="flex items-center justify-between px-2">
-            <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">
-              Exibindo {filteredReports.length} {filteredReports.length === 1 ? 'relatório' : 'relatórios'}
+          <div className="flex flex-wrap items-center justify-between gap-2 px-2">
+            <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
+              Exibindo {filteredReports.length}
+              {totalAccessibleReports !== filteredReports.length
+                ? ` de ${totalAccessibleReports}`
+                : ''}{' '}
+              {filteredReports.length === 1 ? 'relatório enviado' : 'relatórios enviados'}
             </span>
+            {hasActiveFilters && (
+              <button
+                type="button"
+                onClick={handleResetFilters}
+                className="text-[10px] font-black uppercase tracking-wider text-[#1d4ed8] hover:underline"
+              >
+                Mostrar Todos os Relatórios ({totalAccessibleReports})
+              </button>
+            )}
           </div>
 
           {filteredReports.length === 0 ? (
@@ -752,17 +856,30 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 Nenhum relatório encontrado
               </h3>
               <p className="text-xs text-slate-400 max-w-sm mx-auto">
-                Não há relatórios correspondentes aos filtros selecionados para a competência {competenceLabel}.
+                {totalAccessibleReports > 0
+                  ? `Existem ${totalAccessibleReports} relatórios enviados, mas nenhum corresponde aos filtros atuais (${competenceLabel}).`
+                  : `Não há relatórios enviados ainda para ${competenceLabel}.`}
               </p>
-              <button
-                type="button"
-                onClick={() => {
-                  window.dispatchEvent(new CustomEvent('change-view', { detail: 'REPORT_NEW' }));
-                }}
-                className="inline-flex items-center gap-2 px-4 py-2 bg-[#1d4ed8] text-white rounded-xl text-xs font-black uppercase tracking-wider hover:bg-blue-800 transition-all"
-              >
-                <FilePlus size={14} /> Criar Novo Relatório
-              </button>
+              <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                {totalAccessibleReports > 0 && hasActiveFilters && (
+                  <button
+                    type="button"
+                    onClick={handleResetFilters}
+                    className="inline-flex items-center gap-2 px-4 py-2 bg-slate-100 text-slate-800 border border-slate-200 rounded-xl text-xs font-black uppercase tracking-wider hover:bg-slate-200 transition-all"
+                  >
+                    Mostrar Todos os Relatórios ({totalAccessibleReports})
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    window.dispatchEvent(new CustomEvent('change-view', { detail: 'REPORT_NEW' }));
+                  }}
+                  className="inline-flex items-center gap-2 px-4 py-2 bg-[#1d4ed8] text-white rounded-xl text-xs font-black uppercase tracking-wider hover:bg-blue-800 transition-all"
+                >
+                  <FilePlus size={14} /> Criar Novo Relatório
+                </button>
+              </div>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -783,17 +900,17 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 return (
                   <div
                     key={report.id}
-                    className="bg-white p-5 rounded-3xl border border-slate-200/90 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-4"
+                    className="bg-white p-4 sm:p-5 rounded-2xl sm:rounded-3xl border border-slate-200/90 shadow-sm hover:shadow-md transition-all flex flex-col justify-between gap-3.5 sm:gap-4"
                   >
                     {/* Header do Card */}
                     <div className="flex items-start justify-between gap-3">
-                      <div className="space-y-1.5">
+                      <div className="space-y-1.5 min-w-0 flex-1">
                         <div className="flex items-center gap-1.5 flex-wrap">
-                          <span className="text-[10px] font-black uppercase px-2.5 py-1 rounded-full bg-blue-100 text-[#1d4ed8] border border-blue-200 flex items-center gap-1 shadow-2xs">
-                            <Calendar size={12} /> {dateFormatted}
+                          <span className="text-[10px] font-black uppercase px-2.5 py-0.5 rounded-full bg-blue-100 text-[#1d4ed8] border border-blue-200 flex items-center gap-1">
+                            <Calendar size={11} /> {dateFormatted}
                           </span>
-                          <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1">
-                            <Sparkles size={10} /> Comp: {activeComp}
+                          <span className="text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center gap-1">
+                            Comp: {activeComp}
                           </span>
                           {session.role === 'ADMIN' && (
                             <button
@@ -802,19 +919,19 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                                 setEditingCompetenceReport(report);
                                 setNewCompetenceInput(activeComp !== 'N/D' ? activeComp : '10/2026');
                               }}
-                              className="text-[8px] font-black uppercase px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-600 hover:text-white transition-all shadow-2xs"
+                              className="text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-600 hover:text-white transition-all"
                               title="Alterar o mês de competência deste relatório"
                             >
                               Alterar Comp.
                             </button>
                           )}
                           {report.locked && (
-                            <span className="inline-flex items-center gap-1 text-[9px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
+                            <span className="inline-flex items-center gap-1 text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full bg-amber-50 text-amber-700 border border-amber-200">
                               <Lock size={10} /> Fechado
                             </span>
                           )}
                           <span
-                            className={`text-[9px] font-black uppercase px-2 py-0.5 rounded-full ${
+                            className={`text-[9.5px] font-black uppercase px-2 py-0.5 rounded-full ${
                               approvalStatus === 'APROVADO'
                                 ? 'bg-emerald-50 text-emerald-700 border border-emerald-200'
                                 : approvalStatus === 'REJEITADO'
@@ -825,12 +942,10 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                             {approvalStatus}
                           </span>
                         </div>
-                        <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight">
+                        <h3 className="text-sm font-black text-slate-900 uppercase tracking-tight leading-snug">
                           {report.institutionName}
                         </h3>
                         <div className="flex flex-wrap items-center gap-x-2 text-[10px] font-bold text-slate-500 uppercase">
-                          <span>Data: <strong className="text-slate-800">{dateFormatted}</strong></span>
-                          <span>•</span>
                           <span>Tesoureiro: <strong className="text-slate-800">{report.reporterName}</strong></span>
                         </div>
                       </div>
@@ -838,28 +953,28 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
 
                     {/* Valores Resumidos */}
                     <div className="grid grid-cols-3 gap-2 bg-slate-50 p-3 rounded-2xl border border-slate-100 text-center">
-                      <div>
-                        <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">
+                      <div className="min-w-0">
+                        <span className="text-[8.5px] font-black uppercase tracking-wider text-slate-400 block">
                           Entradas
                         </span>
-                        <span className="text-xs font-black text-emerald-600 tabular-nums">
+                        <span className="text-[11px] sm:text-xs font-black text-emerald-600 tabular-nums block truncate mt-0.5">
                           {formatBRL(report.totalRevenue || 0)}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">
+                      <div className="min-w-0">
+                        <span className="text-[8.5px] font-black uppercase tracking-wider text-slate-400 block">
                           Saídas
                         </span>
-                        <span className="text-xs font-black text-rose-600 tabular-nums">
+                        <span className="text-[11px] sm:text-xs font-black text-rose-600 tabular-nums block truncate mt-0.5">
                           {formatBRL(totalSaidas)}
                         </span>
                       </div>
-                      <div>
-                        <span className="text-[8px] font-black uppercase tracking-wider text-slate-400 block">
+                      <div className="min-w-0">
+                        <span className="text-[8.5px] font-black uppercase tracking-wider text-slate-400 block">
                           Saldo Atual
                         </span>
                         <span
-                          className={`text-xs font-black tabular-nums ${
+                          className={`text-[11px] sm:text-xs font-black tabular-nums block truncate mt-0.5 ${
                             (report.currentBalance || 0) < 0 ? 'text-rose-600' : 'text-[#1d4ed8]'
                           }`}
                         >
@@ -870,35 +985,35 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
 
                     {/* Botões de Ação */}
                     <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-100">
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         <button
                           type="button"
                           onClick={() => setViewingReport(report)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-[#1d4ed8] hover:text-white transition-all"
+                          className="min-h-[40px] flex items-center gap-1.5 px-3.5 py-2 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-[#1d4ed8] hover:text-white transition-all active-scale"
                           title="Visualizar e Imprimir Relatório Normal"
                         >
-                          <Eye size={13} /> Visualizar
+                          <Eye size={14} /> Visualizar
                         </button>
                         <button
                           type="button"
                           onClick={() => handleDownloadNormalPDF(report)}
-                          className="flex items-center gap-1.5 px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-slate-200 transition-all"
+                          className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-slate-100 text-slate-700 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-slate-200 transition-all active-scale"
                           title="Baixar PDF do Relatório Normal"
                         >
-                          <FileDown size={13} /> PDF
+                          <FileDown size={14} /> PDF
                         </button>
                         {report.attachments && report.attachments.length > 0 && (
                           <button
                             type="button"
                             onClick={() => handleDownloadReportPhotos(report)}
                             disabled={downloadingReportId === report.id}
-                            className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all disabled:opacity-50"
+                            className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all disabled:opacity-50 active-scale"
                             title={`Baixar ${report.attachments.length} foto(s) anexada(s)`}
                           >
                             {downloadingReportId === report.id ? (
-                              <RefreshCw size={12} className="animate-spin" />
+                              <RefreshCw size={13} className="animate-spin" />
                             ) : (
-                              <Download size={12} />
+                              <Download size={13} />
                             )}
                             Fotos ({report.attachments.length})
                           </button>
@@ -907,35 +1022,35 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                           <button
                             type="button"
                             onClick={() => onEdit(report, report.locked && session.role !== 'ADMIN')}
-                            className="p-1.5 bg-slate-50 text-slate-600 hover:text-[#1d4ed8] hover:bg-blue-50 rounded-xl border border-slate-200 transition-all"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-slate-50 text-slate-600 hover:text-[#1d4ed8] hover:bg-blue-50 rounded-xl border border-slate-200 transition-all active-scale"
                             title="Editar Relatório"
                           >
-                            <Edit3 size={13} />
+                            <Edit3 size={15} />
                           </button>
                         )}
                       </div>
 
-                      <div className="flex items-center gap-1.5">
+                      <div className="flex flex-wrap items-center gap-1.5">
                         {session.role === 'ADMIN' && (
                           <>
                             <button
                               type="button"
                               onClick={() => handleToggleLock(report)}
-                              className={`p-1.5 rounded-xl border transition-all ${
+                              className={`min-w-[40px] min-h-[40px] flex items-center justify-center rounded-xl border transition-all active-scale ${
                                 report.locked
                                   ? 'bg-amber-50 text-amber-700 border-amber-200'
                                   : 'bg-slate-50 text-slate-500 border-slate-200 hover:text-amber-600'
                               }`}
                               title={report.locked ? 'Desbloquear edição' : 'Bloquear período'}
                             >
-                              {report.locked ? <Lock size={13} /> : <Unlock size={13} />}
+                              {report.locked ? <Lock size={14} /> : <Unlock size={14} />}
                             </button>
 
                             {approvalStatus !== 'APROVADO' && (
                               <button
                                 type="button"
                                 onClick={() => handleApproveReport(report)}
-                                className="px-2.5 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all"
+                                className="min-h-[40px] px-3 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-emerald-600 hover:text-white transition-all active-scale"
                                 title="Aprovar fechamento"
                               >
                                 Aprovar
@@ -946,7 +1061,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                               <button
                                 type="button"
                                 onClick={() => setRejectDialog({ report, reason: '' })}
-                                className="px-2.5 py-1.5 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-[9px] font-black uppercase tracking-wider hover:bg-rose-600 hover:text-white transition-all"
+                                className="min-h-[40px] px-3 py-2 bg-rose-50 text-rose-700 border border-rose-200 rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-rose-600 hover:text-white transition-all active-scale"
                                 title="Solicitar ajustes"
                               >
                                 Devolver
@@ -959,10 +1074,10 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                           <button
                             type="button"
                             onClick={() => handleDeleteReport(report.id)}
-                            className="p-1.5 bg-slate-50 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl border border-slate-200 transition-all"
+                            className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-slate-50 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl border border-slate-200 transition-all active-scale"
                             title="Excluir Relatório (Mover para Lixeira)"
                           >
-                            <Trash2 size={13} />
+                            <Trash2 size={15} />
                           </button>
                         )}
                       </div>
@@ -1112,43 +1227,54 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       {/* MODAL DE VISUALIZAÇÃO DO RELATÓRIO NORMAL                      */}
       {/* ============================================================== */}
       {viewingReport && (
-        <div className="fixed inset-0 z-50 bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
-          <div className="bg-white rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl max-h-[92vh] flex flex-col overflow-hidden animate-in zoom-in-95">
+        <div className="fixed inset-0 z-[80] bg-slate-900/65 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl shadow-2xl border border-slate-200 w-full max-w-4xl h-[94dvh] sm:h-auto sm:max-h-[92vh] flex flex-col overflow-hidden animate-in slide-in-from-bottom-4 sm:zoom-in-95 duration-200">
             {/* Topo do Modal */}
-            <div className="px-6 py-4 border-b border-slate-200 flex items-center justify-between bg-slate-50">
-              <div>
-                <div className="flex items-center gap-2 mb-1">
-                  <span className="px-2 py-0.5 rounded-full bg-blue-100 text-[#1d4ed8] text-[9px] font-black uppercase tracking-wider">
-                    Relatório Semanal
-                  </span>
-                  <span className="text-[10px] font-black text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200">
-                    Data: {viewingReport.date ? viewingReport.date.split('-').reverse().join('/') : 'N/D'}
-                  </span>
+            <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 flex flex-col gap-3 bg-slate-50 shrink-0">
+              <div className="flex items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-1.5 mb-1 flex-wrap">
+                    <span className="px-2 py-0.5 rounded-full bg-blue-100 text-[#1d4ed8] text-[9px] font-black uppercase tracking-wider">
+                      Relatório Semanal
+                    </span>
+                    <span className="text-[10px] font-black text-slate-800 bg-white px-2 py-0.5 rounded border border-slate-200">
+                      {viewingReport.date ? viewingReport.date.split('-').reverse().join('/') : 'N/D'}
+                    </span>
+                  </div>
+                  <h3 className="text-sm font-black text-slate-900 uppercase truncate">
+                    {viewingReport.institutionName}
+                  </h3>
+                  <p className="text-[10px] font-bold text-slate-500 uppercase truncate">
+                    Comp. {viewingReport.competence || (viewingReport.date ? `${viewingReport.date.slice(5, 7)}/${viewingReport.date.slice(0, 4)}` : 'N/D')} • {viewingReport.reporterName}
+                  </p>
                 </div>
-                <h3 className="text-sm font-black text-slate-900 uppercase">
-                  {viewingReport.institutionName}
-                </h3>
-                <p className="text-[10px] font-bold text-slate-500 uppercase">
-                  Data: <strong className="text-slate-800">{viewingReport.date ? viewingReport.date.split('-').reverse().join('/') : 'N/D'}</strong> • Competência {viewingReport.date ? `${viewingReport.date.slice(5, 7)}/${viewingReport.date.slice(0, 4)}` : 'N/D'} • Tesoureiro: {viewingReport.reporterName}
-                </p>
+
+                <button
+                  type="button"
+                  onClick={() => setViewingReport(null)}
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white border border-slate-200 hover:bg-slate-200 text-slate-600 rounded-xl transition-all shrink-0 active-scale"
+                  aria-label="Fechar relatório"
+                >
+                  <X size={18} />
+                </button>
               </div>
 
-              <div className="flex items-center gap-2">
+              <div className="grid grid-cols-2 sm:flex sm:flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => handleCopyNormalText(viewingReport)}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[9px] font-black uppercase hover:bg-blue-100 transition-all"
+                  className="min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[10px] font-black uppercase hover:bg-blue-100 transition-all active-scale"
                 >
-                  {copiedNotice ? <CheckCircle size={12} /> : <Copy size={12} />}
-                  {copiedNotice ? 'Copiado' : 'Copiar Texto'}
+                  {copiedNotice ? <CheckCircle size={13} /> : <Copy size={13} />}
+                  {copiedNotice ? 'Copiado' : 'Copiar'}
                 </button>
 
                 <button
                   type="button"
                   onClick={() => handleDownloadNormalPDF(viewingReport)}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-slate-100 text-slate-700 rounded-xl text-[9px] font-black uppercase hover:bg-slate-200 transition-all"
+                  className="min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 bg-white text-slate-700 border border-slate-200 rounded-xl text-[10px] font-black uppercase hover:bg-slate-100 transition-all active-scale"
                 >
-                  <FileDown size={12} /> Baixar PDF
+                  <FileDown size={13} /> Baixar PDF
                 </button>
 
                 {viewingReport.attachments && viewingReport.attachments.length > 0 && (
@@ -1156,38 +1282,30 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                     type="button"
                     onClick={() => handleDownloadReportPhotos(viewingReport)}
                     disabled={downloadingReportId === viewingReport.id}
-                    className="flex items-center gap-1 px-3 py-1.5 bg-emerald-600 text-white rounded-xl text-[9px] font-black uppercase hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50"
+                    className="min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 bg-emerald-600 text-white rounded-xl text-[10px] font-black uppercase hover:bg-emerald-700 transition-all shadow-sm disabled:opacity-50 active-scale"
                     title="Baixar todas as fotos anexadas a este relatório"
                   >
                     {downloadingReportId === viewingReport.id ? (
-                      <RefreshCw size={12} className="animate-spin" />
+                      <RefreshCw size={13} className="animate-spin" />
                     ) : (
-                      <Download size={12} />
+                      <Download size={13} />
                     )}
-                    Baixar Fotos ({viewingReport.attachments.length})
+                    Fotos ({viewingReport.attachments.length})
                   </button>
                 )}
 
                 <button
                   type="button"
                   onClick={() => window.print()}
-                  className="flex items-center gap-1 px-3 py-1.5 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase hover:bg-blue-800 transition-all"
+                  className="min-h-[40px] flex items-center justify-center gap-1.5 px-3 py-2 bg-[#1d4ed8] text-white rounded-xl text-[10px] font-black uppercase hover:bg-blue-800 transition-all active-scale"
                 >
-                  <Printer size={12} /> Imprimir
-                </button>
-
-                <button
-                  type="button"
-                  onClick={() => setViewingReport(null)}
-                  className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-500 rounded-xl transition-all ml-2"
-                >
-                  <X size={16} />
+                  <Printer size={13} /> Imprimir
                 </button>
               </div>
             </div>
 
             {/* Conteúdo do Relatório Normal no Modal */}
-            <div className="flex-1 overflow-y-auto p-6 bg-slate-100/60 space-y-6">
+            <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-slate-100/60 space-y-5 pb-safe">
               <PrintableReportView
                 report={mapToNormalReportData(viewingReport)}
                 settings={churchSettings}
@@ -1529,6 +1647,60 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 )}
                 Salvar Competência
               </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Visualização do Consolidado Mensal da Congregação (Juntando Semanas) */}
+      {viewingCongregationConsolidated && (
+        <div className="fixed inset-0 z-[80] bg-slate-950/80 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-5 animate-in fade-in duration-200">
+          <div className="bg-white rounded-t-3xl sm:rounded-3xl max-w-4xl w-full h-[94dvh] sm:h-auto sm:max-h-[92vh] flex flex-col overflow-hidden shadow-2xl animate-in slide-in-from-bottom-4 sm:zoom-in-95">
+            <div className="px-4 py-3.5 sm:px-6 sm:py-4 border-b border-slate-200 flex flex-col gap-3 bg-slate-50 shrink-0">
+              <div className="flex items-start justify-between gap-2">
+                <div className="flex items-start gap-2.5 min-w-0">
+                  <Church size={18} className="text-[#1d4ed8] shrink-0 mt-0.5" />
+                  <div className="min-w-0">
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900 uppercase truncate">
+                      Consolidado: {congregationMonthConsolidated.institutionName}
+                    </h3>
+                    <p className="text-[10px] text-slate-500 font-bold">
+                      {competenceLabel} • {congregationMonthConsolidated.weeklyReportsCount} relatório(s) semanal(is)
+                    </p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setViewingCongregationConsolidated(false)}
+                  className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white border border-slate-200 text-slate-600 hover:bg-slate-200 rounded-xl transition-all shrink-0 active-scale"
+                  aria-label="Fechar consolidado"
+                >
+                  <X size={18} />
+                </button>
+              </div>
+              <div className="grid grid-cols-2 sm:flex items-center gap-2">
+                <button
+                  type="button"
+                  onClick={handleDownloadCongregationConsolidatedPDF}
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#1d4ed8] text-white rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale"
+                >
+                  <FileDown size={14} /> Baixar PDF
+                </button>
+                <button
+                  type="button"
+                  onClick={() => window.print()}
+                  className="min-h-[42px] flex items-center justify-center gap-1.5 px-3.5 py-2 bg-slate-900 text-white rounded-xl text-[10px] font-black uppercase tracking-wider hover:bg-slate-800 transition-all shadow-sm active-scale"
+                >
+                  <Printer size={14} /> Imprimir
+                </button>
+              </div>
+            </div>
+            <div className="flex-1 overflow-auto p-3 sm:p-6 bg-slate-100/50 pb-safe">
+              <PrintableReportView
+                report={convertCongregationConsolidatedToOfficialReport(congregationMonthConsolidated, churchSettings)}
+                settings={churchSettings}
+                forceMode="NORMAL"
+              />
             </div>
           </div>
         </div>

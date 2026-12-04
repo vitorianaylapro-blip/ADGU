@@ -28,6 +28,27 @@ body {
   background: linear-gradient(90deg, #1e40af 0%, #2D7FF9 50%, #1d4ed8 100%);
 }
 
+.pb-safe {
+  padding-bottom: env(safe-area-inset-bottom, 0px);
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.scroll-container {
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior-y: contain;
+}
+
 @media print {
   * {
     -webkit-print-color-adjust: exact !important;

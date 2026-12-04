@@ -36,6 +36,7 @@ import {
   classifyExpenseCategory,
   isSedeTransferRevenue,
   formatBRL,
+  formatDateBR,
   OfficialReportPDFData,
   getDefaultLogoDataUrl,
 } from '../services/reportPdfService';
@@ -143,6 +144,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
   const [previousBalance, setPreviousBalance] = useState(initialData?.previousBalance || 0);
+  const [entryMethod, setEntryMethod] = useState<'PIX' | 'DINHEIRO' | 'AMBOS'>(() => {
+    const c = Number(initialData?.cashBalance) || 0;
+    const p = Number(initialData?.pixBalance) || 0;
+    if (c > 0 && p > 0) return 'AMBOS';
+    if (p > 0) return 'PIX';
+    if (c > 0) return 'DINHEIRO';
+    return 'PIX';
+  });
   const [cashBalance, setCashBalance] = useState(initialData?.cashBalance || 0);
   const [pixBalance, setPixBalance] = useState(initialData?.pixBalance || 0);
   const [churchSettings, setChurchSettings] = useState<any>(null);
@@ -158,6 +167,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const [authorIsDept, setAuthorIsDept] = useState(false);
   const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<{ name: string; data: string; viewLink?: string } | null>(null);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
+  const [submittedReport, setSubmittedReport] = useState<FinancialReport | null>(null);
 
   useEffect(() => {
     getSettings().then((s) => {
@@ -321,6 +331,11 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const saldoGU = revenueNetAvailable - totalFixedExpenses;
   const currentBalance = previousBalance + saldoGU;
 
+  const effectiveCashBalance =
+    entryMethod === 'DINHEIRO' ? totalRevenue : entryMethod === 'PIX' ? 0 : Number(cashBalance) || 0;
+  const effectivePixBalance =
+    entryMethod === 'PIX' ? totalRevenue : entryMethod === 'DINHEIRO' ? 0 : Number(pixBalance) || 0;
+
   const getReportPDFData = (): OfficialReportPDFData => {
     const unitName = initialData?.institutionName || session.institution;
     const reporter = initialData?.reporterName || session.name;
@@ -353,6 +368,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       previousBalance,
       saldoGU,
       currentBalance,
+      cashBalance: effectiveCashBalance,
+      pixBalance: effectivePixBalance,
       isCamposBelos: noDiscount,
       noDiscount,
     };
@@ -527,8 +544,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       saldoGU,
       currentBalance,
       previousBalance,
-      cashBalance,
-      pixBalance,
+      cashBalance: effectiveCashBalance,
+      pixBalance: effectivePixBalance,
       attachments,
       createdAt: initialData?.createdAt || new Date().toISOString(),
       noDiscount,
@@ -538,7 +555,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       sendReportEmailToAdmin(report).catch((e) =>
         console.warn('Aviso no envio de e-mail:', e)
       );
-      onFinished();
+      try {
+        const comp = report.competence || getCompetenceFromDate(report.date);
+        sessionStorage.setItem('adgu_last_competence', comp);
+      } catch (e) {}
+      setSubmittedReport(report);
+      window.scrollTo({ top: 0, behavior: 'smooth' });
     } catch (err: any) {
       console.error(err);
       setSaveError(`Falha ao salvar: ${err.message || 'Erro de conexão'}`);
@@ -548,64 +570,150 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     }
   };
 
+  // Se o relatório acabou de ser enviado com sucesso, exibe a tela de confirmação e a folha oficial gerada
+  if (submittedReport) {
+    const refDateFormatted = formatDateBR(submittedReport.date);
+    const compLabel = submittedReport.competence || getCompetenceFromDate(submittedReport.date);
+    return (
+      <div className="space-y-6 max-w-4xl mx-auto animate-in fade-in duration-500 pb-10">
+        {/* Printable Area */}
+        <div id="printable-report-area" className="hidden print:block w-full">
+          <PrintableReportView report={getReportPDFData()} settings={churchSettings} forceMode="NORMAL" />
+        </div>
+
+        {/* Faixa Superior de Confirmação de Sucesso */}
+        <div className="bg-gradient-to-r from-emerald-600 to-teal-700 text-white p-6 sm:p-8 rounded-3xl shadow-xl flex flex-col md:flex-row md:items-center justify-between gap-5 print:hidden">
+          <div className="flex items-center gap-4">
+            <div className="w-14 h-14 rounded-2xl bg-white/20 backdrop-blur-md flex items-center justify-center shrink-0 shadow-inner">
+              <CheckCircle size={32} className="text-white" />
+            </div>
+            <div>
+              <span className="text-[9px] font-black uppercase tracking-widest bg-white/20 px-2.5 py-0.5 rounded-full inline-block mb-1">
+                Relatório Gravado no Sistema
+              </span>
+              <h2 className="text-xl sm:text-2xl font-black uppercase tracking-tight">
+                Relatório Enviado com Sucesso!
+              </h2>
+              <p className="text-xs text-white/90 font-medium">
+                Congregação: <strong className="underline">{submittedReport.institutionName}</strong> • Data: <strong>{refDateFormatted}</strong> • Competência: <strong className="underline">{compLabel}</strong>
+              </p>
+            </div>
+          </div>
+
+          {/* Botões Rápidos */}
+          <div className="flex items-center gap-2 flex-wrap">
+            <button
+              type="button"
+              onClick={generatePDF}
+              className="px-4 py-2.5 bg-white text-emerald-900 rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-1.5 hover:bg-emerald-50 transition-all shadow-md active-scale"
+            >
+              <Download size={15} /> Baixar PDF
+            </button>
+            <button
+              type="button"
+              onClick={handlePrintReport}
+              className="px-4 py-2.5 bg-slate-900 text-white rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-1.5 hover:bg-slate-800 transition-all shadow-md active-scale"
+            >
+              <Printer size={15} /> Imprimir
+            </button>
+            <button
+              type="button"
+              onClick={() => onFinished()}
+              className="px-4 py-2.5 bg-white/20 hover:bg-white/30 text-white rounded-xl font-black text-xs uppercase tracking-wider flex items-center gap-1.5 transition-all active-scale"
+            >
+              Ver no Histórico →
+            </button>
+          </div>
+        </div>
+
+        {/* Exibição da Folha Oficial Formatada na Tela */}
+        <div className="bg-white p-4 sm:p-6 rounded-3xl border border-slate-200 shadow-sm print:hidden">
+          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+            <span className="text-xs font-black text-slate-800 uppercase flex items-center gap-2">
+              <FileText size={16} className="text-emerald-600" /> Folha Oficial do Relatório Financeiro Enviado
+            </span>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => {
+                  setSubmittedReport(null);
+                  setActiveTab('RECEITAS');
+                }}
+                className="text-[10px] font-black uppercase text-[#1d4ed8] hover:underline"
+              >
+                + Enviar Outro Relatório
+              </button>
+            </div>
+          </div>
+
+          <PrintableReportView report={getReportPDFData()} settings={churchSettings} forceMode="NORMAL" />
+        </div>
+      </div>
+    );
+  }
+
   return (
-    <div className="space-y-8 max-w-5xl mx-auto animate-in fade-in duration-700 pb-10 print:space-y-0 print:max-w-none print:pb-0">
+    <div className="space-y-4 sm:space-y-8 max-w-5xl mx-auto animate-in fade-in duration-500 pb-6 sm:pb-10 print:space-y-0 print:max-w-none print:pb-0">
       {/* Printable Report Area for Native Browser Print */}
       <div id="printable-report-area" className="hidden print:block w-full">
         <PrintableReportView report={getReportPDFData()} settings={churchSettings} forceMode="NORMAL" />
       </div>
 
       {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-6 px-4 print:hidden">
-        <div className="flex items-center gap-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-6 px-0 sm:px-4 print:hidden">
+        <div className="flex items-start sm:items-center gap-3">
           <button
+            type="button"
             onClick={onCancel}
-            className="flex items-center gap-2 px-4 py-3 bg-white text-slate-700 border border-slate-200 rounded-2xl shadow-xs hover:text-[#1d4ed8] hover:border-blue-200 transition-all active-scale text-[9px] font-black uppercase tracking-widest"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 bg-white text-slate-700 border border-slate-200 rounded-2xl shadow-xs hover:text-[#1d4ed8] hover:border-blue-200 transition-all active-scale text-[10px] font-black uppercase tracking-widest shrink-0"
+            title="Voltar"
           >
-            <ArrowLeft size={16} /> Voltar às Opções
+            <ArrowLeft size={17} /> <span className="hidden sm:inline">Voltar</span>
           </button>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <h2 className="text-xl font-black text-slate-900 uppercase tracking-tight">
+          <div className="min-w-0">
+            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
+              <h2 className="text-base sm:text-xl font-black text-slate-900 uppercase tracking-tight leading-snug">
                 {readOnly
-                  ? 'Visualização do Relatório Semanal'
+                  ? 'Visualização do Relatório'
                   : initialData
-                  ? 'Ajustar Relatório Semanal'
-                  : 'Novo Relatório Financeiro Semanal'}
+                  ? 'Ajustar Relatório'
+                  : 'Novo Relatório Semanal'}
               </h2>
-              <span className="px-3 py-1 bg-blue-100 text-[#1d4ed8] border border-blue-200 rounded-full text-[8px] font-black uppercase tracking-widest">
+              <span className="px-2.5 py-0.5 bg-blue-100 text-[#1d4ed8] border border-blue-200 rounded-full text-[9px] font-black uppercase tracking-wider">
                 Semanal
               </span>
               {noDiscount && (
-                <span className="px-3 py-1 bg-amber-50 text-amber-700 border border-amber-200 rounded-full text-[8px] font-black uppercase tracking-widest">
-                  Sem Desconto de 20%
+                <span className="px-2.5 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-full text-[9px] font-black uppercase tracking-wider">
+                  Sem 20%
                 </span>
               )}
             </div>
-            <p className="text-[10px] font-black text-slate-500 uppercase tracking-widest mt-1">
-              Data do Relatório: <span className="text-[#1d4ed8] font-black">{dateInput}</span> • Competência: {getCompetenceFromDate(date)}
+            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mt-1">
+              Data: <span className="text-[#1d4ed8] font-black">{dateInput}</span> • Comp.: {competence || getCompetenceFromDate(date)}
             </p>
           </div>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="grid grid-cols-2 sm:flex items-center gap-2">
           <button
+            type="button"
             onClick={handlePrintReport}
-            className="bg-slate-900 text-white px-5 py-2.5 rounded-2xl flex items-center gap-2 hover:bg-slate-800 transition-all active-scale shadow-sm"
+            className="min-h-[44px] bg-slate-900 text-white px-4 py-2.5 rounded-2xl flex items-center justify-center gap-2 hover:bg-slate-800 transition-all active-scale shadow-sm"
           >
             <Printer size={16} />
-            <span className="text-[8px] font-black uppercase tracking-widest">Imprimir</span>
+            <span className="text-[10px] font-black uppercase tracking-wider">Imprimir</span>
           </button>
           <button
+            type="button"
             onClick={generatePDF}
-            className="bg-blue-50 text-[#1d4ed8] px-5 py-2.5 rounded-2xl border border-blue-100 flex items-center gap-2 hover:bg-[#1d4ed8] hover:text-white transition-all active-scale shadow-sm"
+            className="min-h-[44px] bg-blue-50 text-[#1d4ed8] px-4 py-2.5 rounded-2xl border border-blue-100 flex items-center justify-center gap-2 hover:bg-[#1d4ed8] hover:text-white transition-all active-scale shadow-sm"
           >
             <Download size={16} />
-            <span className="text-[8px] font-black uppercase tracking-widest">Exportar PDF</span>
+            <span className="text-[10px] font-black uppercase tracking-wider">PDF</span>
           </button>
           {initialData?.locked && (
-            <div className="bg-blue-50 text-[#1d4ed8] px-4 py-2.5 rounded-2xl border border-blue-100 flex items-center gap-2">
+            <div className="col-span-2 sm:col-span-1 min-h-[40px] bg-blue-50 text-[#1d4ed8] px-4 py-2 rounded-2xl border border-blue-100 flex items-center justify-center gap-2">
               <Lock size={14} />
-              <span className="text-[8px] font-black uppercase tracking-widest">
+              <span className="text-[9px] font-black uppercase tracking-widest">
                 Apenas Leitura
               </span>
             </div>
@@ -614,14 +722,15 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       </div>
 
       {/* Tabs */}
-      <div className="flex bg-white p-2 rounded-[1.5rem] shadow-soft border border-slate-100 overflow-x-auto no-scrollbar print:hidden gap-1.5">
+      <div className="grid grid-cols-4 bg-white p-1.5 sm:p-2 rounded-2xl sm:rounded-[1.5rem] shadow-soft border border-slate-100 print:hidden gap-1 sm:gap-1.5">
         {(['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'] as FormTab[]).map((tab) => (
           <button
             key={tab}
+            type="button"
             onClick={() => setActiveTab(tab)}
-            className={`flex-1 min-w-[100px] py-4 px-6 rounded-2xl text-[9px] font-black uppercase tracking-widest transition-all ${
+            className={`min-h-[44px] py-2.5 sm:py-3.5 px-1 sm:px-4 rounded-xl sm:rounded-2xl text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider transition-all truncate ${
               activeTab === tab
-                ? 'bg-[#1d4ed8] text-white shadow-lg shadow-blue-100'
+                ? 'bg-[#1d4ed8] text-white shadow-md shadow-blue-100'
                 : 'text-slate-500 hover:bg-blue-50/50 hover:text-[#1d4ed8]'
             }`}
           >
@@ -631,16 +740,16 @@ export const ReportForm: React.FC<ReportFormProps> = ({
       </div>
 
       {/* Content */}
-      <div className="bg-white rounded-[3rem] border border-slate-100 p-8 md:p-12 shadow-xl shadow-slate-100/50 min-h-[500px] relative overflow-hidden print:hidden">
+      <div className="bg-white rounded-2xl sm:rounded-[3rem] border border-slate-100 p-4 sm:p-8 md:p-12 shadow-xl shadow-slate-100/50 min-h-[420px] relative overflow-hidden print:hidden">
         {saveError && (
-          <div className="mb-6 p-4 bg-rose-50 border border-rose-100 rounded-2xl flex items-center gap-3 text-rose-600 animate-in shake duration-300">
-            <AlertCircle size={20} />
-            <p className="text-[10px] font-black uppercase">{saveError}</p>
+          <div className="mb-5 p-4 bg-rose-50 border border-rose-100 rounded-2xl flex items-center gap-3 text-rose-600 animate-in shake duration-300">
+            <AlertCircle size={20} className="shrink-0" />
+            <p className="text-[11px] font-black uppercase">{saveError}</p>
           </div>
         )}
 
         {activeTab === 'RECEITAS' && (
-          <div className="space-y-10 animate-in slide-in-from-right-8 duration-500 relative z-10">
+          <div className="space-y-6 sm:space-y-10 animate-in slide-in-from-right-8 duration-300 relative z-10">
             <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
               {/* Card 1: Data do Relatório */}
               <div className="bg-blue-50/50 p-4 rounded-3xl border border-blue-100/80 flex flex-col justify-between">
@@ -677,7 +786,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2">
+                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
                     <input
                       type="date"
                       disabled={readOnly}
@@ -685,7 +794,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       onChange={(e) => {
                         if (e.target.value) setDate(e.target.value);
                       }}
-                      className="px-3 py-3 bg-white rounded-2xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:border-[#1d4ed8] cursor-pointer"
+                      className="w-full sm:w-auto min-h-[46px] px-3 py-2.5 bg-white rounded-2xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:border-[#1d4ed8] cursor-pointer"
                     />
                     <div className="relative flex-1">
                       <input
@@ -694,7 +803,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         value={dateInput}
                         onChange={(e) => handleDateInputChange(e.target.value)}
                         placeholder="DD/MM/AAAA"
-                        className="w-full px-4 py-3 bg-white rounded-2xl border border-slate-200 font-black text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none tracking-wide text-center"
+                        className="w-full min-h-[46px] px-4 py-2.5 bg-white rounded-2xl border border-slate-200 font-black text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none tracking-wide text-center"
                       />
                     </div>
                   </div>
@@ -794,11 +903,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   </label>
                   <input
                     type="number"
+                    inputMode="decimal"
                     step="0.01"
                     disabled={readOnly}
                     value={previousBalance || ''}
                     onChange={(e) => setPreviousBalance(Number(e.target.value))}
-                    className="w-full p-3 bg-white rounded-2xl font-black text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all"
+                    className="w-full min-h-[48px] p-3 bg-white rounded-2xl font-black text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all"
                     placeholder="0,00"
                   />
                 </div>
@@ -808,8 +918,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               </div>
             </div>
 
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-              <div className="space-y-6">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-10">
+              <div className="space-y-4 sm:space-y-6">
                 <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
                   <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8]">
                     <TrendingUp size={16} />
@@ -818,7 +928,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     Categorias Principais de Receita
                   </h4>
                 </div>
-                <div className="space-y-4">
+                <div className="space-y-3.5">
                   {[
                     { label: 'RECEITA (Geral / Financeira)', val: interestRevenue, set: setInterestRevenue },
                     { label: 'DÍZIMOS', val: tithes, set: setTithes },
@@ -826,16 +936,17 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     { label: 'OFERTAS ESPECIAIS', val: specialOffers, set: setSpecialOffers },
                   ].map((item) => (
                     <div key={item.label}>
-                      <label className="text-[8px] font-black text-slate-500 uppercase tracking-widest ml-3 mb-1 block">
+                      <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-2 mb-1 block">
                         {item.label}
                       </label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.01"
                         disabled={readOnly}
                         value={item.val || ''}
                         onChange={(e) => item.set(Number(e.target.value))}
-                        className="w-full p-4 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                        className="w-full min-h-[48px] p-3.5 sm:p-4 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
                         placeholder="0,00"
                       />
                     </div>
@@ -843,10 +954,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
+              <div className="space-y-4 sm:space-y-6">
+                <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
                   <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8]">
+                    <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8] shrink-0">
                       <Wallet size={16} />
                     </div>
                     <h4 className="text-[10px] font-black uppercase text-slate-900 tracking-widest">
@@ -863,10 +974,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             { id: crypto.randomUUID(), description: 'REPASSE SEDE', value: 0 },
                           ])
                         }
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl hover:bg-emerald-600 hover:text-white transition-all text-[8px] font-black uppercase tracking-widest shadow-sm"
+                        className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-xl hover:bg-emerald-600 hover:text-white transition-all text-[9px] font-black uppercase tracking-wider shadow-sm active-scale"
                         title="Incluir Repasse Sede (Isento de 20% Sede e 20% Prebenda)"
                       >
-                        <Plus size={12} /> + Repasse Sede (Isento 20%)
+                        <Plus size={13} /> Repasse Sede
                       </button>
                       <button
                         type="button"
@@ -876,9 +987,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             { id: crypto.randomUUID(), description: '', value: 0 },
                           ])
                         }
-                        className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-[#1d4ed8] rounded-xl hover:bg-[#1d4ed8] hover:text-white transition-all text-[8px] font-black uppercase tracking-widest"
+                        className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-blue-50 text-[#1d4ed8] rounded-xl hover:bg-[#1d4ed8] hover:text-white transition-all text-[9px] font-black uppercase tracking-wider active-scale"
                       >
-                        <Plus size={12} /> Nova Categoria
+                        <Plus size={13} /> Nova Categoria
                       </button>
                     </div>
                   )}
@@ -886,13 +997,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
 
                 <div className="space-y-3">
                   {otherRevenues.length === 0 && (
-                    <p className="text-[10px] text-slate-400 font-medium py-4">
-                      Caso haja novas categorias de receita, clique em &ldquo;Nova Categoria&rdquo; ou &ldquo;+ Repasse Sede&rdquo; para incluí-las automaticamente no relatório geral.
+                    <p className="text-[11px] text-slate-400 font-medium py-3 leading-relaxed">
+                      Caso haja novas categorias de receita, toque em &ldquo;Nova Categoria&rdquo; ou &ldquo;Repasse Sede&rdquo; para incluí-las automaticamente.
                     </p>
                   )}
                   {otherRevenues.map((item) => (
-                    <div key={item.id} className="space-y-1.5">
-                      <div className="flex gap-2 sm:gap-3 items-center">
+                    <div key={item.id} className="space-y-1.5 p-2.5 sm:p-0 bg-slate-50/70 sm:bg-transparent rounded-2xl sm:rounded-none border border-slate-100 sm:border-0">
+                      <div className="flex flex-col sm:flex-row gap-2 sm:gap-3 sm:items-center">
                         <input
                           type="text"
                           disabled={readOnly}
@@ -904,39 +1015,42 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               )
                             )
                           }
-                          className="flex-1 p-4 bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-transparent focus:border-blue-200 uppercase"
+                          className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
                           placeholder="Nome da Categoria (ex: REPASSE SEDE)"
                         />
-                        <input
-                          type="number"
-                          step="0.01"
-                          disabled={readOnly}
-                          value={item.value || ''}
-                          onChange={(e) =>
-                            setOtherRevenues(
-                              otherRevenues.map((i) =>
-                                i.id === item.id ? { ...i, value: Number(e.target.value) } : i
+                        <div className="flex items-center gap-2">
+                          <input
+                            type="number"
+                            inputMode="decimal"
+                            step="0.01"
+                            disabled={readOnly}
+                            value={item.value || ''}
+                            onChange={(e) =>
+                              setOtherRevenues(
+                                otherRevenues.map((i) =>
+                                  i.id === item.id ? { ...i, value: Number(e.target.value) } : i
+                                )
                               )
-                            )
-                          }
-                          className="w-28 sm:w-32 p-4 bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-transparent focus:border-blue-200"
-                          placeholder="0,00"
-                        />
-                        {!readOnly && (
-                          <button
-                            type="button"
-                            onClick={() =>
-                              setOtherRevenues(otherRevenues.filter((i) => i.id !== item.id))
                             }
-                            title="Excluir categoria"
-                            className="p-3.5 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl transition-colors shrink-0"
-                          >
-                            <Trash2 size={16} />
-                          </button>
-                        )}
+                            className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200"
+                            placeholder="0,00"
+                          />
+                          {!readOnly && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setOtherRevenues(otherRevenues.filter((i) => i.id !== item.id))
+                              }
+                              title="Excluir categoria"
+                              className="min-w-[46px] min-h-[46px] flex items-center justify-center bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl transition-colors shrink-0 active-scale"
+                            >
+                              <Trash2 size={16} />
+                            </button>
+                          )}
+                        </div>
                       </div>
                       {isSedeTransferRevenue(item.description) && (
-                        <div className="flex items-center gap-1.5 px-3 py-1 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-[9px] font-bold animate-in fade-in duration-200">
+                        <div className="flex items-center gap-1.5 px-3 py-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-emerald-800 text-[9.5px] font-bold animate-in fade-in duration-200">
                           <CheckCircle size={12} className="text-emerald-600 shrink-0" />
                           <span>Repasse Sede: Isento de porcentagem de 20% (100% do valor retido).</span>
                         </div>
@@ -955,13 +1069,109 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 </div>
               </div>
             </div>
+
+            {/* Forma de Entrada: PIX ou Dinheiro */}
+            <div className="pt-5 border-t border-slate-100 space-y-4">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                <div>
+                  <h4 className="text-xs font-black uppercase text-slate-900 tracking-wider">
+                    Forma de Entrada (PIX ou Dinheiro)
+                  </h4>
+                  <p className="text-xs text-slate-500 mt-0.5">
+                    Informe como as entradas deste relatório foram recebidas.
+                  </p>
+                </div>
+                {totalRevenue > 0 && (
+                  <span className="text-xs font-bold text-slate-600 tabular-nums">
+                    Total de entradas: <strong className="text-[#1d4ed8]">{formatBRL(totalRevenue)}</strong>
+                  </span>
+                )}
+              </div>
+
+              <div className="grid grid-cols-3 gap-2.5">
+                {(
+                  [
+                    { id: 'PIX', label: 'PIX' },
+                    { id: 'DINHEIRO', label: 'Dinheiro' },
+                    { id: 'AMBOS', label: 'PIX e Dinheiro' },
+                  ] as const
+                ).map((opt) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    disabled={readOnly}
+                    onClick={() => {
+                      setEntryMethod(opt.id);
+                      if (opt.id === 'AMBOS' && cashBalance === 0 && pixBalance === 0 && totalRevenue > 0) {
+                        setPixBalance(totalRevenue);
+                        setCashBalance(0);
+                      }
+                    }}
+                    className={`min-h-[48px] px-3 py-2.5 rounded-xl border text-xs sm:text-sm font-bold transition-all ${
+                      entryMethod === opt.id
+                        ? 'bg-[#1d4ed8] text-white border-[#1d4ed8] shadow-sm'
+                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-white hover:border-blue-300'
+                    } disabled:opacity-60`}
+                  >
+                    {opt.label}
+                  </button>
+                ))}
+              </div>
+
+              {entryMethod === 'AMBOS' && (
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 pt-1">
+                  <div>
+                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider ml-1 mb-1 block">
+                      Valor no PIX (R$)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      disabled={readOnly}
+                      value={pixBalance || ''}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setPixBalance(val);
+                        if (totalRevenue > 0 && val <= totalRevenue) {
+                          setCashBalance(Math.round((totalRevenue - val) * 100) / 100);
+                        }
+                      }}
+                      className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                      placeholder="0,00"
+                    />
+                  </div>
+                  <div>
+                    <label className="text-[10px] font-black text-slate-500 uppercase tracking-wider ml-1 mb-1 block">
+                      Valor em Dinheiro (R$)
+                    </label>
+                    <input
+                      type="number"
+                      inputMode="decimal"
+                      step="0.01"
+                      disabled={readOnly}
+                      value={cashBalance || ''}
+                      onChange={(e) => {
+                        const val = Number(e.target.value) || 0;
+                        setCashBalance(val);
+                        if (totalRevenue > 0 && val <= totalRevenue) {
+                          setPixBalance(Math.round((totalRevenue - val) * 100) / 100);
+                        }
+                      }}
+                      className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                      placeholder="0,00"
+                    />
+                  </div>
+                </div>
+              )}
+            </div>
           </div>
         )}
 
         {activeTab === 'DESPESAS' && (
-          <div className="space-y-10 animate-in slide-in-from-right-8 duration-500 relative z-10">
-            <div className="grid grid-cols-1 md:grid-cols-2 gap-10">
-              <div className="space-y-6">
+          <div className="space-y-6 sm:space-y-10 animate-in slide-in-from-right-8 duration-300 relative z-10">
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-6 sm:gap-10">
+              <div className="space-y-4 sm:space-y-6">
                 <div className="flex items-center gap-3 border-b border-slate-100 pb-3">
                   <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8]">
                     <Wallet size={16} />
@@ -970,7 +1180,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     Categorias de Despesas (Modelo Oficial)
                   </h4>
                 </div>
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                   {[
                     { label: 'AJUDA MISSIONÁRIA', val: missions, set: setMissions },
                     { label: 'ALUGUEL', val: rent, set: setRent },
@@ -992,16 +1202,17 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     },
                   ].map((item) => (
                     <div key={item.label}>
-                      <label className="text-[8px] font-black text-slate-500 uppercase tracking-widest ml-2 mb-1 block">
+                      <label className="text-[9px] font-black text-slate-500 uppercase tracking-widest ml-2 mb-1 block">
                         {item.label}
                       </label>
                       <input
                         type="number"
+                        inputMode="decimal"
                         step="0.01"
                         disabled={readOnly}
                         value={item.val || ''}
                         onChange={(e) => item.set(Number(e.target.value))}
-                        className="w-full p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                        className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
                         placeholder="0,00"
                       />
                     </div>
@@ -1009,14 +1220,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                 </div>
               </div>
 
-              <div className="space-y-6">
-                <div className="flex items-center justify-between border-b border-slate-100 pb-3">
-                  <div className="flex items-center gap-3">
-                    <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8]">
+              <div className="space-y-4 sm:space-y-6">
+                <div className="flex items-center justify-between gap-2 border-b border-slate-100 pb-3">
+                  <div className="flex items-center gap-3 min-w-0">
+                    <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8] shrink-0">
                       <Info size={16} />
                     </div>
-                    <h4 className="text-[10px] font-black uppercase text-slate-900 tracking-widest">
-                      Novas Categorias de Despesas
+                    <h4 className="text-[10px] font-black uppercase text-slate-900 tracking-widest truncate">
+                      Outras Despesas
                     </h4>
                   </div>
                   {!readOnly && (
@@ -1028,21 +1239,21 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                           { id: crypto.randomUUID(), description: '', value: 0 },
                         ])
                       }
-                      className="flex items-center gap-1.5 px-3 py-1.5 bg-blue-50 text-[#1d4ed8] rounded-xl hover:bg-[#1d4ed8] hover:text-white transition-all text-[8px] font-black uppercase tracking-widest"
+                      className="min-h-[40px] flex items-center gap-1.5 px-3 py-2 bg-blue-50 text-[#1d4ed8] rounded-xl hover:bg-[#1d4ed8] hover:text-white transition-all text-[9px] font-black uppercase tracking-wider shrink-0 active-scale"
                     >
-                      <Plus size={12} /> Nova Categoria
+                      <Plus size={13} /> Nova Despesa
                     </button>
                   )}
                 </div>
 
                 <div className="space-y-3">
                   {otherExpenses.length === 0 && (
-                    <p className="text-[10px] text-slate-400 font-medium py-2">
-                      Os repasses de 20% (Repasse Sede e Prebenda Ministerial) são calculados automaticamente. Para adicionar outras categorias de despesa, clique em &ldquo;Nova Categoria&rdquo;.
+                    <p className="text-[11px] text-slate-400 font-medium py-2 leading-relaxed">
+                      Os repasses de 20% (Repasse Sede e Prebenda Ministerial) são calculados automaticamente. Toque em &ldquo;Nova Despesa&rdquo; para adicionar outras.
                     </p>
                   )}
                   {otherExpenses.map((item) => (
-                    <div key={item.id} className="flex gap-3 items-center">
+                    <div key={item.id} className="flex flex-col sm:flex-row gap-2 sm:gap-3 sm:items-center p-2.5 sm:p-0 bg-slate-50/70 sm:bg-transparent rounded-2xl sm:rounded-none border border-slate-100 sm:border-0">
                       <input
                         type="text"
                         disabled={readOnly}
@@ -1054,36 +1265,39 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             )
                           )
                         }
-                        className="flex-1 p-4 bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-transparent focus:border-blue-200 uppercase"
-                        placeholder="Nome da Categoria"
+                        className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
+                        placeholder="Nome da Despesa"
                       />
-                      <input
-                        type="number"
-                        step="0.01"
-                        disabled={readOnly}
-                        value={item.value || ''}
-                        onChange={(e) =>
-                          setOtherExpenses(
-                            otherExpenses.map((i) =>
-                              i.id === item.id ? { ...i, value: Number(e.target.value) } : i
+                      <div className="flex items-center gap-2">
+                        <input
+                          type="number"
+                          inputMode="decimal"
+                          step="0.01"
+                          disabled={readOnly}
+                          value={item.value || ''}
+                          onChange={(e) =>
+                            setOtherExpenses(
+                              otherExpenses.map((i) =>
+                                i.id === item.id ? { ...i, value: Number(e.target.value) } : i
+                              )
                             )
-                          )
-                        }
-                        className="w-32 p-4 bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-transparent focus:border-blue-200"
-                        placeholder="0,00"
-                      />
-                      {!readOnly && (
-                        <button
-                          type="button"
-                          onClick={() =>
-                            setOtherExpenses(otherExpenses.filter((i) => i.id !== item.id))
                           }
-                          title="Excluir despesa"
-                          className="p-3.5 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl transition-colors"
-                        >
-                          <Trash2 size={16} />
-                        </button>
-                      )}
+                          className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200"
+                          placeholder="0,00"
+                        />
+                        {!readOnly && (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setOtherExpenses(otherExpenses.filter((i) => i.id !== item.id))
+                            }
+                            title="Excluir despesa"
+                            className="min-w-[46px] min-h-[46px] flex items-center justify-center bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white rounded-xl transition-colors shrink-0 active-scale"
+                          >
+                            <Trash2 size={16} />
+                          </button>
+                        )}
+                      </div>
                     </div>
                   ))}
                 </div>
@@ -1184,9 +1398,8 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             )}
 
             {attachments.length > 0 && (
-              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/70 border border-blue-200/80 p-4 rounded-2xl">
+              <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 bg-blue-50/70 border border-blue-200/80 p-3.5 sm:p-4 rounded-2xl">
                 <div className="flex items-center gap-2">
-                  <span className="w-2.5 h-2.5 rounded-full bg-[#1d4ed8] animate-pulse" />
                   <span className="text-[10px] font-black text-slate-800 uppercase tracking-wider">
                     Fotos e Comprovantes Anexados ({attachments.length})
                   </span>
@@ -1195,13 +1408,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   type="button"
                   onClick={handleDownloadAllPhotos}
                   disabled={isDownloadingAll}
-                  className="flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-[9px] font-black uppercase tracking-wider shadow-sm active-scale transition-all disabled:opacity-50"
+                  className="min-h-[42px] flex items-center justify-center gap-2 px-4 py-2.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-[10px] font-black uppercase tracking-wider shadow-sm active-scale transition-all disabled:opacity-50"
                   title="Baixar todas as fotos anexadas"
                 >
                   {isDownloadingAll ? (
-                    <RefreshCw size={13} className="animate-spin" />
+                    <RefreshCw size={14} className="animate-spin" />
                   ) : (
-                    <Download size={13} />
+                    <Download size={14} />
                   )}
                   {isDownloadingAll ? 'Baixando Fotos...' : 'Baixar Todas as Fotos'}
                 </button>
@@ -1361,23 +1574,38 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         </div>
       )}
 
-      <div className="flex gap-4 px-4 sm:px-0 print:hidden">
+      <div className="flex gap-2.5 sm:gap-4 px-0 print:hidden">
+        {activeTab !== 'RECEITAS' && (
+          <button
+            type="button"
+            onClick={() => {
+              const tabs: FormTab[] = ['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'];
+              const idx = tabs.indexOf(activeTab);
+              setActiveTab(tabs[Math.max(0, idx - 1)]);
+            }}
+            className="min-h-[52px] px-5 sm:px-7 py-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-2 active-scale shadow-sm transition-all shrink-0"
+          >
+            <ArrowLeft size={16} /> Anterior
+          </button>
+        )}
         {activeTab !== 'RESUMO' ? (
           <button
+            type="button"
             onClick={() => {
               const tabs: FormTab[] = ['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'];
               const idx = tabs.indexOf(activeTab);
               setActiveTab(tabs[idx + 1]);
             }}
-            className="flex-1 py-5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-[2rem] font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl shadow-blue-200 transition-all"
+            className="flex-1 min-h-[52px] py-3.5 sm:py-5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl shadow-blue-200 transition-all"
           >
             Próxima Etapa <ArrowRight size={18} />
           </button>
         ) : (
           <button
+            type="button"
             onClick={handleSubmit}
             disabled={isSaving || (readOnly && session.role !== 'ADMIN')}
-            className={`flex-1 py-5 text-white rounded-[2rem] font-black text-[10px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl transition-all ${
+            className={`flex-1 min-h-[52px] py-3.5 sm:py-5 text-white rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl transition-all ${
               readOnly && session.role !== 'ADMIN'
                 ? 'bg-slate-300 shadow-none cursor-not-allowed'
                 : 'bg-[#1d4ed8] hover:bg-blue-800 shadow-blue-200'
@@ -1389,7 +1617,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               'Apenas Visualização'
             ) : (
               <>
-                <CheckCircle size={20} /> Salvar no Relatório Consolidado
+                <CheckCircle size={18} /> Salvar Relatório
               </>
             )}
           </button>

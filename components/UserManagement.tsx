@@ -154,31 +154,31 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
   const isDeptForm = formData.role === 'DEPT_TREASURER' || (!!formData.noDiscount && formData.role !== 'ADMIN');
 
   return (
-    <div className="space-y-8 animate-in fade-in duration-500 pb-10">
+    <div className="space-y-6 sm:space-y-8 animate-in fade-in duration-500 pb-6 sm:pb-10">
       {successMessage && (
-        <div className="fixed top-10 left-1/2 -translate-x-1/2 z-[300] bg-[#1d4ed8] text-white px-8 py-4 rounded-2xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-top-4 duration-500">
-          <CheckCircle size={20} />
+        <div className="fixed top-4 sm:top-10 left-1/2 -translate-x-1/2 z-[300] w-[92vw] sm:w-auto max-w-md bg-[#1d4ed8] text-white px-5 sm:px-8 py-3.5 sm:py-4 rounded-2xl shadow-2xl flex items-center justify-center gap-3 animate-in slide-in-from-top-4 duration-500">
+          <CheckCircle size={20} className="shrink-0" />
           <span className="text-[10px] font-black uppercase tracking-widest">{successMessage}</span>
         </div>
       )}
 
       {errorMessage && (
-        <div className="fixed top-10 left-1/2 -translate-x-1/2 z-[300] bg-slate-900 text-white px-8 py-4 rounded-2xl shadow-2xl flex items-center gap-3 animate-in slide-in-from-top-4 duration-500">
-          <AlertTriangle size={20} className="text-blue-400" />
+        <div className="fixed top-4 sm:top-10 left-1/2 -translate-x-1/2 z-[300] w-[92vw] sm:w-auto max-w-md bg-slate-900 text-white px-5 sm:px-8 py-3.5 sm:py-4 rounded-2xl shadow-2xl flex items-center justify-center gap-3 animate-in slide-in-from-top-4 duration-500">
+          <AlertTriangle size={20} className="text-blue-400 shrink-0" />
           <span className="text-[10px] font-black uppercase tracking-widest">{errorMessage}</span>
         </div>
       )}
 
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-4">
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-4">
         <div>
-          <h2 className="text-2xl font-black text-slate-900 uppercase tracking-tight">Gestão da Equipe</h2>
+          <h2 className="text-xl sm:text-2xl font-black text-slate-900 uppercase tracking-tight">Gestão da Equipe</h2>
           <p className="text-[8px] font-black text-slate-400 uppercase tracking-widest mt-0.5">Controle total de acessos e unidades</p>
         </div>
-        <div className="flex items-center gap-3">
+        <div className="flex items-center gap-2.5 sm:gap-3 w-full md:w-auto">
           <button 
             type="button"
             onClick={loadUsers}
-            className="p-4 bg-white text-slate-400 border border-slate-100 rounded-2xl hover:text-[#1d4ed8] hover:bg-blue-50 transition-all active-scale shadow-sm"
+            className="p-3.5 sm:p-4 min-h-[46px] min-w-[46px] flex items-center justify-center bg-white text-slate-400 border border-slate-100 rounded-2xl hover:text-[#1d4ed8] hover:bg-blue-50 transition-all active-scale shadow-sm shrink-0"
             title="Sincronizar Equipe"
           >
             <RefreshCw size={20} className={loading ? 'animate-spin' : ''} />
@@ -186,7 +186,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
           <button 
             type="button"
             onClick={handleOpenCreate}
-            className="flex items-center justify-center gap-2 px-8 py-4 bg-[#1d4ed8] text-white rounded-2xl font-black text-[10px] uppercase tracking-widest active-scale shadow-lg shadow-blue-100 hover:bg-blue-800 transition-all"
+            className="flex-1 md:flex-none min-h-[46px] flex items-center justify-center gap-2 px-5 sm:px-8 py-3.5 sm:py-4 bg-[#1d4ed8] text-white rounded-2xl font-black text-[10px] uppercase tracking-widest active-scale shadow-lg shadow-blue-100 hover:bg-blue-800 transition-all"
           >
             <PlusCircle size={18}/> Adicionar Novo Membro
           </button>
@@ -199,18 +199,18 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
            <p className="text-[9px] font-black text-slate-300 uppercase tracking-widest">Sincronizando usuários...</p>
         </div>
       ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
+        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4 sm:gap-6">
           {users.map(u => {
             const isDept = u.role === 'DEPT_TREASURER' || (!!u.noDiscount && u.role !== 'ADMIN');
             const canDeleteUser = u.id !== session.id && u.username.toLowerCase() !== 'adm';
             return (
-              <div key={u.id} className={`bg-white p-8 rounded-[2.5rem] border shadow-sm relative overflow-hidden flex flex-col items-center text-center group transition-all ${u.active ? 'border-slate-100 hover:border-blue-200' : 'border-slate-200 bg-slate-50/60'}`}>
+              <div key={u.id} className={`bg-white p-5 sm:p-8 rounded-2xl sm:rounded-[2.5rem] border shadow-sm relative overflow-hidden flex flex-col items-center text-center group transition-all ${u.active ? 'border-slate-100 hover:border-blue-200' : 'border-slate-200 bg-slate-50/60'}`}>
                 
-                <div className="absolute top-4 right-4 flex gap-1.5">
+                <div className="absolute top-3.5 right-3.5 sm:top-4 sm:right-4 flex gap-1.5">
                   <button 
                     type="button"
                     onClick={() => handleOpenEdit(u)}
-                    className="p-2.5 bg-slate-50 text-slate-500 rounded-xl hover:bg-blue-50 hover:text-[#1d4ed8] transition-all active-scale"
+                    className="p-2.5 min-w-[38px] min-h-[38px] flex items-center justify-center bg-slate-50 text-slate-500 rounded-xl hover:bg-blue-50 hover:text-[#1d4ed8] transition-all active-scale"
                     title="Editar dados"
                   >
                     <Edit3 size={16} />
@@ -219,18 +219,18 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                     <button 
                       type="button"
                       onClick={() => setUserToDelete(u)}
-                      className="p-2.5 bg-slate-50 text-slate-400 rounded-xl hover:bg-rose-50 hover:text-rose-600 transition-all active-scale"
+                      className="p-2.5 min-w-[38px] min-h-[38px] flex items-center justify-center bg-slate-50 text-slate-400 rounded-xl hover:bg-rose-50 hover:text-rose-600 transition-all active-scale"
                       title="Excluir usuário"
                     >
                       <Trash2 size={16} />
                     </button>
                   )}
-                  <div className={`p-2.5 rounded-xl ${u.active ? 'bg-blue-50 text-[#2D7FF9]' : 'bg-slate-200 text-slate-500'}`}>
+                  <div className={`p-2.5 min-w-[38px] min-h-[38px] flex items-center justify-center rounded-xl ${u.active ? 'bg-blue-50 text-[#2D7FF9]' : 'bg-slate-200 text-slate-500'}`}>
                     {u.role === 'ADMIN' ? <Shield size={16} /> : <UserCircle size={16} />}
                   </div>
                 </div>
                 
-                <div className="w-24 h-24 bg-[#1d4ed8] rounded-[2rem] mb-6 flex items-center justify-center text-white font-black text-2xl uppercase border-4 border-white shadow-xl overflow-hidden group-hover:scale-105 transition-transform">
+                <div className="w-20 h-20 sm:w-24 sm:h-24 bg-[#1d4ed8] rounded-3xl sm:rounded-[2rem] mb-4 sm:mb-6 mt-2 sm:mt-0 flex items-center justify-center text-white font-black text-xl sm:text-2xl uppercase border-4 border-white shadow-xl overflow-hidden group-hover:scale-105 transition-transform">
                   {u.photo ? <img src={u.photo} className="w-full h-full object-cover" /> : u.name.charAt(0)}
                 </div>
                 
@@ -253,15 +253,15 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                   )}
                 </div>
 
-                <div className="w-full space-y-2 mb-8 bg-slate-50/50 p-4 rounded-2xl border border-slate-100">
-                  <div className="flex items-center justify-center gap-2 text-[8px] font-black text-slate-400 uppercase">
-                    <UserCircle size={12} className="text-blue-400"/> @{u.username}
+                <div className="w-full space-y-2 mb-5 sm:mb-8 bg-slate-50/50 p-3.5 sm:p-4 rounded-2xl border border-slate-100">
+                  <div className="flex items-center justify-center gap-2 text-[9px] sm:text-[8px] font-black text-slate-400 uppercase break-all">
+                    <UserCircle size={12} className="text-blue-400 shrink-0"/> @{u.username}
                   </div>
-                  <div className="flex items-center justify-center gap-2 text-[8px] font-black text-slate-400 uppercase">
-                    <Mail size={12} className="text-blue-400"/> {u.email || 'Sem Email'}
+                  <div className="flex items-center justify-center gap-2 text-[9px] sm:text-[8px] font-black text-slate-400 uppercase break-all">
+                    <Mail size={12} className="text-blue-400 shrink-0"/> {u.email || 'Sem Email'}
                   </div>
-                  <div className="flex items-center justify-center gap-2 text-[8px] font-black text-slate-400 uppercase">
-                    <Phone size={12} className="text-blue-400"/> {u.phone || 'Sem Telefone'}
+                  <div className="flex items-center justify-center gap-2 text-[9px] sm:text-[8px] font-black text-slate-400 uppercase">
+                    <Phone size={12} className="text-blue-400 shrink-0"/> {u.phone || 'Sem Telefone'}
                   </div>
                 </div>
 
@@ -270,7 +270,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                     <button 
                       type="button"
                       onClick={() => toggleStatus(u.id, u.active)}
-                      className={`flex-1 py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest active-scale flex items-center justify-center gap-2 border transition-all ${
+                      className={`flex-1 min-h-[44px] py-3.5 sm:py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest active-scale flex items-center justify-center gap-2 border transition-all ${
                         u.active 
                           ? 'bg-white text-slate-600 border-slate-200 hover:bg-slate-800 hover:text-white' 
                           : 'bg-[#1d4ed8] text-white border-transparent hover:bg-blue-800'
@@ -283,7 +283,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                       <button 
                         type="button"
                         onClick={() => setUserToDelete(u)}
-                        className="px-4 py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest active-scale flex items-center justify-center gap-1.5 border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white transition-all"
+                        className="px-4 min-h-[44px] py-3.5 sm:py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest active-scale flex items-center justify-center gap-1.5 border border-rose-200 bg-rose-50 text-rose-600 hover:bg-rose-600 hover:text-white transition-all"
                         title="Excluir Usuário"
                       >
                         <Trash2 size={16} /> Excluir
@@ -291,7 +291,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                     )}
                   </div>
                 ) : (
-                  <div className="w-full py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest bg-blue-50 text-[#1d4ed8] border border-blue-100">
+                  <div className="w-full min-h-[44px] flex items-center justify-center py-3.5 sm:py-4 rounded-2xl font-black text-[9px] uppercase tracking-widest bg-blue-50 text-[#1d4ed8] border border-blue-100">
                     Sua Conta (Logado)
                   </div>
                 )}
@@ -304,7 +304,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
       {/* Modal de Confirmação de Exclusão de Usuário */}
       {userToDelete && (
         <div className="fixed inset-0 z-[250] flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-sm animate-in fade-in duration-200">
-          <div className="bg-white w-full max-w-md rounded-[2.5rem] shadow-2xl p-8 text-center animate-in zoom-in-95 duration-200 border border-slate-100">
+          <div className="bg-white w-full max-w-md rounded-3xl sm:rounded-[2.5rem] shadow-2xl p-6 sm:p-8 text-center animate-in zoom-in-95 duration-200 border border-slate-100">
             <div className="w-16 h-16 bg-rose-50 text-rose-600 rounded-2xl flex items-center justify-center mx-auto mb-5">
               <Trash2 size={30} />
             </div>
@@ -339,19 +339,19 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
 
       {/* Modal de Cadastro/Edição de Usuário */}
       {showModal && (
-        <div className="fixed inset-0 z-[200] flex items-center justify-center p-4 overflow-y-auto">
+        <div className="fixed inset-0 z-[200] flex items-end sm:items-center justify-center p-0 sm:p-4 overflow-y-auto">
           <div className="fixed inset-0 bg-slate-950/70 backdrop-blur-md animate-in fade-in duration-300" onClick={() => !isSaving && setShowModal(false)} />
-          <div className="relative w-full max-w-lg bg-white rounded-[3rem] p-8 sm:p-10 shadow-3xl animate-in zoom-in-95 duration-500 my-8 max-h-[92vh] overflow-y-auto custom-scrollbar">
-             <div className="flex justify-between items-center mb-6">
+          <div className="relative w-full max-w-lg bg-white rounded-t-3xl sm:rounded-[3rem] p-5 sm:p-10 pb-safe shadow-3xl animate-in zoom-in-95 duration-300 sm:my-8 max-h-[92dvh] overflow-y-auto scroll-container custom-scrollbar">
+             <div className="flex justify-between items-center mb-5 sm:mb-6">
                 <div>
-                  <h3 className="text-xl font-black uppercase text-slate-900 tracking-tight">
+                  <h3 className="text-lg sm:text-xl font-black uppercase text-slate-900 tracking-tight">
                     {isEditing ? 'Atualizar Membro' : 'Novo Tesoureiro'}
                   </h3>
                   <p className="text-[8px] font-black text-[#2D7FF9] uppercase tracking-widest mt-1">
                     {isEditing ? 'Modificando credenciais existentes' : 'Cadastro de Acesso Ministerial'}
                   </p>
                 </div>
-                <button type="button" onClick={() => setShowModal(false)} className="p-2 bg-slate-50 text-slate-300 hover:text-slate-900 rounded-xl transition-colors"><X size={20}/></button>
+                <button type="button" onClick={() => setShowModal(false)} className="w-10 h-10 flex items-center justify-center bg-slate-100 text-slate-500 hover:text-slate-900 rounded-xl transition-colors"><X size={20}/></button>
              </div>
              
              <form onSubmit={handleSaveUser} className="space-y-5">
@@ -410,7 +410,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                       />
                    </div>
 
-                   <div className="grid grid-cols-2 gap-4">
+                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                       <div className="space-y-1">
                         <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest ml-3">Usuário (Login)</label>
                         <input 
@@ -481,7 +481,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                       />
                    </div>
 
-                   <div className="grid grid-cols-2 gap-4">
+                   <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5 sm:gap-4">
                       <div className="space-y-1">
                         <label className="text-[8px] font-black text-slate-400 uppercase tracking-widest ml-3">Telefone (Opcional)</label>
                         <input 
@@ -514,12 +514,12 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                    </div>
                 </div>
 
-                <div className="pt-4 flex gap-3">
+                <div className="pt-3 sm:pt-4 pb-2 sm:pb-0 flex gap-2.5 sm:gap-3">
                    {isEditing && formData.id && formData.id !== session.id && formData.username?.toLowerCase() !== 'adm' && (
                      <button
                        type="button"
                        onClick={() => setUserToDelete(formData as UserAccount)}
-                       className="px-5 py-5 bg-rose-50 text-rose-600 border border-rose-200 rounded-[1.5rem] font-black text-[10px] uppercase tracking-widest hover:bg-rose-600 hover:text-white transition-all flex items-center justify-center gap-2"
+                       className="px-4 sm:px-5 min-h-[50px] py-4 bg-rose-50 text-rose-600 border border-rose-200 rounded-2xl sm:rounded-[1.5rem] font-black text-[10px] uppercase tracking-widest hover:bg-rose-600 hover:text-white transition-all flex items-center justify-center gap-2"
                      >
                        <Trash2 size={18} /> Excluir
                      </button>
@@ -527,7 +527,7 @@ export const UserManagement: React.FC<{ session: UserSession }> = ({ session }) 
                    <button 
                     type="submit"
                     disabled={isSaving} 
-                    className="flex-1 py-5 bg-[#1d4ed8] text-white rounded-[1.5rem] font-black text-[10px] uppercase tracking-[0.2em] active-scale shadow-xl shadow-blue-100 flex items-center justify-center gap-2 hover:bg-blue-800 transition-all"
+                    className="flex-1 min-h-[50px] py-4 bg-[#1d4ed8] text-white rounded-2xl sm:rounded-[1.5rem] font-black text-[10px] uppercase tracking-[0.16em] sm:tracking-[0.2em] active-scale shadow-xl shadow-blue-100 flex items-center justify-center gap-2 hover:bg-blue-800 transition-all"
                    >
                      {isSaving ? (
                        <Loader2 className="animate-spin" size={20}/>

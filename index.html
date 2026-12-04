@@ -3,7 +3,7 @@
 <html lang="pt-BR">
   <head>
     <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
     <title>ADGU - Gestão Ministerial</title>
     
     <meta name="theme-color" content="#ffffff" />
@@ -16,21 +16,29 @@
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     <style>
       :root {
-        --safe-area-inset-bottom: env(safe-area-inset-bottom);
-        --safe-area-inset-top: env(safe-area-inset-top);
+        --safe-area-inset-bottom: env(safe-area-inset-bottom, 0px);
+        --safe-area-inset-top: env(safe-area-inset-top, 0px);
+      }
+      html {
+        overflow-x: hidden;
+        -webkit-text-size-adjust: 100%;
       }
       body {
         font-family: 'Plus Jakarta Sans', sans-serif;
         background-color: #fdfdff;
         color: #0f172a;
         -webkit-font-smoothing: antialiased;
+        -webkit-tap-highlight-color: transparent;
         margin: 0;
-        min-height: 100vh;
-        width: 100vw;
+        min-height: 100dvh;
+        width: 100%;
         overflow-x: hidden;
       }
+      button, a, select, input, label {
+        touch-action: manipulation;
+      }
       #root {
-        min-height: 100vh;
+        min-height: 100dvh;
         display: flex;
         flex-direction: column;
       }
@@ -47,10 +55,11 @@
         border: 1px solid rgba(255, 255, 255, 0.4);
       }
       .active-scale:active {
-        transform: scale(0.95);
+        transform: scale(0.97);
       }
       ::-webkit-scrollbar {
         width: 4px;
+        height: 4px;
       }
       ::-webkit-scrollbar-thumb {
         background: #cbd5e1;

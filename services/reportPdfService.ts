@@ -1,5 +1,6 @@
 import { jsPDF } from 'jspdf';
 import { DailyTransaction, FinancialReport, MiscItem, UserAccount } from '../types';
+import { calcContainedSignatureBox } from './signatureService';
 
 export interface CongregationPastor {
   pastorName: string;
@@ -18,6 +19,7 @@ export interface SystemSettings {
   treasurerSignatureType?: 'UPLOADED' | 'GOV_BR';
   pastorName?: string;
   pastorRole?: string;
+  pastorSignature?: string;
   president?: string;
   congregationPastors?: Record<string, CongregationPastor>;
   [key: string]: any;
@@ -145,6 +147,12 @@ export interface OfficialReportPDFData {
   isCamposBelos?: boolean;
   noDiscount?: boolean;
   consolidatedData?: ConsolidatedReportResult;
+  isMonthlyConsolidated?: boolean;
+  weeklyCount?: number;
+  weeklyDates?: string[];
+  operationalBalanceBeforeZeroing?: number;
+  zeroingAdjustment?: number;
+  zeroingStatus?: 'ZERADO' | 'DÉFICIT' | 'SUPERÁVIT (SEDE)' | 'DÉFICIT (SEDE)';
 }
 
 export const formatDateBR = (val?: string): string => {
@@ -825,6 +833,315 @@ export function consolidateFinancialData(params: {
   };
 }
 
+export interface CongregationConsolidatedResult {
+  institutionName: string;
+  competence: string;
+  dateRangeLabel?: string;
+  weeklyReportsCount: number;
+  weeklyDates: string[];
+  reporterName: string;
+  tithes: number;
+  offers: number;
+  specialOffers: number;
+  financialRevenue: number;
+  otherRevenues: MiscItem[];
+  totalRevenue: number;
+  sedeExpense: number;
+  prebendaExpense: number;
+  rent: number;
+  energy: number;
+  water: number;
+  internet: number;
+  cleaning: number;
+  maintenance: number;
+  missions: number;
+  social: number;
+  otherExpenses: MiscItem[];
+  totalFixedExpenses: number;
+  totalExpenses: number;
+  previousBalance: number;
+  operationalBalance: number;
+  zeroingAdjustment: number;
+  finalBalance: number;
+  cashBalance: number;
+  pixBalance: number;
+  isSede: boolean;
+  noDiscount: boolean;
+  status: 'ZERADO' | 'DÉFICIT' | 'SUPERÁVIT (SEDE)' | 'DÉFICIT (SEDE)';
+}
+
+/**
+ * Consolida todos os relatórios semanais de UMA ÚNICA congregação para o mês selecionado.
+ * Junta todas as semanas daquela congregação em um consolidado mensal, aplicando a
+ * Regra Ministerial ADGU:
+ * - Se a congregação (não-SEDE) tiver saldo positivo, zera o saldo e transfere para Outras Despesas (Zeramento / Repasse Sede).
+ * - Se tiver saldo negativo (déficit), NÃO zera, mantém o saldo negativo.
+ * - Apenas a SEDE não zera, mantendo o superávit ou déficit real.
+ */
+export function consolidateCongregationMonth(params: {
+  reports: FinancialReport[];
+  institutionName: string;
+  competence?: string;
+  startDate?: string;
+  endDate?: string;
+  settings?: Partial<SystemSettings> | null;
+  users?: UserAccount[];
+  applyZeroing?: boolean;
+}): CongregationConsolidatedResult {
+  const {
+    reports,
+    institutionName,
+    competence,
+    startDate,
+    endDate,
+    settings,
+    users,
+    applyZeroing = true,
+  } = params;
+
+  const targetNorm = normalizeCategoryText(institutionName || '');
+  const isSede = targetNorm.includes('SEDE');
+
+  // Filter reports for this congregation within competence or date range
+  const matchedReports = reports.filter((r) => {
+    if (!r || r.deletedAt) return false;
+    const rUnitNorm = normalizeCategoryText(r.institutionName || '');
+    if (rUnitNorm !== targetNorm && !rUnitNorm.includes(targetNorm) && !targetNorm.includes(rUnitNorm)) {
+      return false;
+    }
+    const rDate = (r as any).reportDate || r.date || '';
+    if (startDate && rDate && rDate.slice(0, 10) < startDate) return false;
+    if (endDate && rDate && rDate.slice(0, 10) > endDate) return false;
+
+    if (competence && competence !== 'ALL' && competence !== 'TODAS AS COMPETÊNCIAS') {
+      const rComp = r.competence || getCompetenceFromDate(r.date);
+      if (rComp !== competence) return false;
+    }
+    return true;
+  });
+
+  // Sort by date ascending
+  matchedReports.sort((a, b) => {
+    const da = (a as any).reportDate || a.date || '';
+    const db = (b as any).reportDate || b.date || '';
+    return da.localeCompare(db);
+  });
+
+  const weeklyDates: string[] = matchedReports.map((r) => {
+    const d = (r as any).reportDate || r.date || '';
+    return formatDateBR(d);
+  }).filter(Boolean);
+
+  let tithes = 0;
+  let offers = 0;
+  let specialOffers = 0;
+  let financialRevenue = 0;
+  const otherRevenues: MiscItem[] = [];
+
+  let sedeExpense = 0;
+  let prebendaExpense = 0;
+  let rent = 0;
+  let energy = 0;
+  let water = 0;
+  let internet = 0;
+  let cleaning = 0;
+  let maintenance = 0;
+  let missions = 0;
+  let social = 0;
+  const otherExpenses: MiscItem[] = [];
+
+  let previousBalance = 0;
+  let cashBalance = 0;
+  let pixBalance = 0;
+  let reporterName = '';
+  let noDiscount = false;
+
+  if (matchedReports.length > 0) {
+    previousBalance = Number(matchedReports[0].previousBalance) || 0;
+    reporterName = matchedReports[matchedReports.length - 1].reporterName || '';
+    noDiscount = isReportExemptFromDiscount(matchedReports[0], users);
+  }
+
+  for (const r of matchedReports) {
+    tithes = roundCents(tithes + (Number(r.tithes) || 0));
+    offers = roundCents(offers + (Number(r.offers) || 0));
+    specialOffers = roundCents(specialOffers + (Number(r.specialOffers) || 0));
+    financialRevenue = roundCents(
+      financialRevenue +
+        (Number(r.financialRevenue) || 0) +
+        (Number(r.interestRevenue) || 0) +
+        (Number(r.rentRevenue) || 0)
+    );
+
+    for (const item of r.otherRevenues || []) {
+      if (item && item.value) {
+        otherRevenues.push({
+          id: item.id || crypto.randomUUID(),
+          description: item.description || 'Outras Entradas',
+          value: roundCents(Number(item.value) || 0),
+        });
+      }
+    }
+
+    const rNoDisc = isReportExemptFromDiscount(r, users);
+    if (rNoDisc) noDiscount = true;
+
+    if (!rNoDisc) {
+      sedeExpense = roundCents(sedeExpense + (Number(r.sedeExpense) || 0));
+      prebendaExpense = roundCents(prebendaExpense + (Number(r.prebendaExpense) || 0));
+    }
+
+    rent = roundCents(rent + (Number(r.rent) || 0));
+    energy = roundCents(energy + (Number(r.energy) || 0));
+    water = roundCents(water + (Number(r.water) || 0));
+    internet = roundCents(internet + (Number(r.internet) || 0));
+    cleaning = roundCents(cleaning + (Number(r.cleaning) || 0));
+    maintenance = roundCents(maintenance + (Number(r.maintenance) || 0));
+    missions = roundCents(missions + (Number(r.missions) || 0));
+    social = roundCents(social + (Number(r.social) || 0));
+
+    for (const item of r.otherExpenses || []) {
+      if (item && item.value) {
+        otherExpenses.push({
+          id: item.id || crypto.randomUUID(),
+          description: item.description || 'Outras Despesas',
+          value: roundCents(Number(item.value) || 0),
+        });
+      }
+    }
+
+    cashBalance = roundCents(cashBalance + (Number(r.cashBalance) || 0));
+    pixBalance = roundCents(pixBalance + (Number(r.pixBalance) || 0));
+  }
+
+  const sumOtherRev = roundCents(otherRevenues.reduce((s, i) => s + (Number(i.value) || 0), 0));
+  const totalRevenue = roundCents(tithes + offers + specialOffers + financialRevenue + sumOtherRev);
+
+  const sumOtherExp = roundCents(otherExpenses.reduce((s, i) => s + (Number(i.value) || 0), 0));
+  let totalFixedExpenses = roundCents(
+    rent + energy + water + internet + cleaning + maintenance + missions + social + sumOtherExp
+  );
+  let totalExpenses = roundCents(sedeExpense + prebendaExpense + totalFixedExpenses);
+
+  const operationalBalance = roundCents(totalRevenue - totalExpenses);
+
+  let zeroingAdjustment = 0;
+  let finalBalance = operationalBalance;
+  let status: CongregationConsolidatedResult['status'];
+
+  if (isSede) {
+    finalBalance = operationalBalance;
+    status = operationalBalance >= 0 ? 'SUPERÁVIT (SEDE)' : 'DÉFICIT (SEDE)';
+  } else {
+    if (applyZeroing && operationalBalance > 0) {
+      zeroingAdjustment = operationalBalance;
+      otherExpenses.push({
+        id: crypto.randomUUID(),
+        description: 'OUTRAS DESPESAS MINISTERIAIS (ZERAMENTO / REPASSE SEDE)',
+        value: zeroingAdjustment,
+      });
+      totalFixedExpenses = roundCents(totalFixedExpenses + zeroingAdjustment);
+      totalExpenses = roundCents(sedeExpense + prebendaExpense + totalFixedExpenses);
+      finalBalance = 0;
+      status = 'ZERADO';
+    } else if (operationalBalance < 0) {
+      finalBalance = operationalBalance;
+      status = 'DÉFICIT';
+    } else {
+      finalBalance = 0;
+      status = 'ZERADO';
+    }
+  }
+
+  const resolvedComp =
+    competence && competence !== 'ALL' && competence !== 'TODAS AS COMPETÊNCIAS'
+      ? competence
+      : matchedReports[0]
+      ? matchedReports[0].competence || getCompetenceFromDate(matchedReports[0].date)
+      : 'MÊS CONSOLIDADO';
+
+  return {
+    institutionName: institutionName || 'CONGREGAÇÃO',
+    competence: resolvedComp,
+    dateRangeLabel: startDate && endDate ? `${formatDateBR(startDate)} a ${formatDateBR(endDate)}` : undefined,
+    weeklyReportsCount: matchedReports.length,
+    weeklyDates,
+    reporterName: reporterName || settings?.treasurerName || 'Tesoureiro Local',
+    tithes,
+    offers,
+    specialOffers,
+    financialRevenue,
+    otherRevenues,
+    totalRevenue,
+    sedeExpense,
+    prebendaExpense,
+    rent,
+    energy,
+    water,
+    internet,
+    cleaning,
+    maintenance,
+    missions,
+    social,
+    otherExpenses,
+    totalFixedExpenses,
+    totalExpenses,
+    previousBalance,
+    operationalBalance,
+    zeroingAdjustment,
+    finalBalance,
+    cashBalance,
+    pixBalance,
+    isSede,
+    noDiscount,
+    status,
+  };
+}
+
+export function convertCongregationConsolidatedToOfficialReport(
+  cong: CongregationConsolidatedResult,
+  settings?: Partial<SystemSettings> | null
+): OfficialReportPDFData {
+  return {
+    institutionName: cong.institutionName,
+    dateLabel: `MÊS CONSOLIDADO: ${cong.competence}`,
+    reportDate: cong.competence,
+    competence: cong.competence,
+    reporterName: cong.reporterName || settings?.treasurerName || 'Tesoureiro Local',
+    tithes: cong.tithes,
+    offers: cong.offers,
+    specialOffers: cong.specialOffers,
+    financialRevenue: cong.financialRevenue,
+    otherRevenues: cong.otherRevenues,
+    totalRevenue: cong.totalRevenue,
+    sedeExpense: cong.sedeExpense,
+    prebendaExpense: cong.prebendaExpense,
+    rent: cong.rent,
+    energy: cong.energy,
+    water: cong.water,
+    internet: cong.internet,
+    cleaning: cong.cleaning,
+    maintenance: cong.maintenance,
+    missions: cong.missions,
+    social: cong.social,
+    otherExpenses: cong.otherExpenses,
+    totalFixedExpenses: cong.totalFixedExpenses,
+    previousBalance: cong.previousBalance,
+    saldoGU: cong.finalBalance,
+    currentBalance: cong.finalBalance,
+    cashBalance: cong.cashBalance,
+    pixBalance: cong.pixBalance,
+    isCamposBelos: cong.noDiscount,
+    noDiscount: cong.noDiscount,
+    isMonthlyConsolidated: true,
+    weeklyCount: cong.weeklyReportsCount,
+    weeklyDates: cong.weeklyDates,
+    operationalBalanceBeforeZeroing: cong.operationalBalance,
+    zeroingAdjustment: cong.zeroingAdjustment,
+    zeroingStatus: cong.status,
+  };
+}
+
 export function convertLegacyReportToConsolidated(
   report: OfficialReportPDFData,
   settings?: Partial<SystemSettings> | null
@@ -1257,7 +1574,8 @@ export const buildConsolidatedReportPDF = (
     const treasurerSig = settings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
     if (treasurerSig) {
       try {
-        doc.addImage(treasurerSig, 'PNG', leftMargin + 20, signatureY - 14, 40, 13);
+        const box = calcContainedSignatureBox(treasurerSig, leftMargin + 15, signatureY - 15, 50, 14);
+        doc.addImage(treasurerSig, 'PNG', box.x, box.y, box.w, box.h);
       } catch (e) {
         console.warn('Could not add treasurer signature to consolidated PDF:', e);
       }
@@ -1274,6 +1592,15 @@ export const buildConsolidatedReportPDF = (
 
     const pName = data.president || 'PR. ANTÔNIO CHAVES CRUS';
     const pRole = settings?.pastorRole || 'Pastor Presidente';
+    const pastorSig = settings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    if (pastorSig) {
+      try {
+        const box = calcContainedSignatureBox(pastorSig, pageWidth - rightMargin - 65, signatureY - 15, 50, 14);
+        doc.addImage(pastorSig, 'PNG', box.x, box.y, box.w, box.h);
+      } catch (e) {
+        console.warn('Could not add pastor signature to consolidated PDF:', e);
+      }
+    }
     doc.line(pageWidth - rightMargin - 75, signatureY, pageWidth - rightMargin - 5, signatureY);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
@@ -1475,9 +1802,17 @@ export const buildNormalReportPDF = (
   );
 
   if ((report.cashBalance || 0) > 0 || (report.pixBalance || 0) > 0) {
+    const cashVal = report.cashBalance || 0;
+    const pixVal = report.pixBalance || 0;
+    const entryText =
+      cashVal > 0 && pixVal > 0
+        ? `Dinheiro: ${formatBRL(cashVal)} | PIX: ${formatBRL(pixVal)}`
+        : pixVal > 0
+        ? `PIX (${formatBRL(pixVal)})`
+        : `Dinheiro (${formatBRL(cashVal)})`;
     drawDottedRow(
-      'CONFERÊNCIA DE CAIXA',
-      `Dinheiro: ${formatBRL(report.cashBalance || 0)} | PIX: ${formatBRL(report.pixBalance || 0)}`,
+      'FORMA DE ENTRADA',
+      entryText,
       false,
       [71, 85, 105]
     );
@@ -1499,7 +1834,8 @@ export const buildNormalReportPDF = (
     const treasurerSig = settings?.treasurerSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_treasurer_signature') : null);
     if (treasurerSig) {
       try {
-        doc.addImage(treasurerSig, 'PNG', leftMargin + 20, signatureY - 14, 40, 13);
+        const box = calcContainedSignatureBox(treasurerSig, leftMargin + 15, signatureY - 15, 50, 14);
+        doc.addImage(treasurerSig, 'PNG', box.x, box.y, box.w, box.h);
       } catch (e) {
         console.warn('Could not add treasurer signature to normal PDF:', e);
       }
@@ -1517,6 +1853,15 @@ export const buildNormalReportPDF = (
     const pastorInfo = getPastorForInstitution(report.institutionName, settings);
     const pName = pastorInfo.pastorName;
     const pRole = pastorInfo.pastorRole;
+    const pastorSig = settings?.pastorSignature || (typeof localStorage !== 'undefined' ? localStorage.getItem('adgu_pastor_signature') : null);
+    if (pastorSig) {
+      try {
+        const box = calcContainedSignatureBox(pastorSig, pageWidth - rightMargin - 65, signatureY - 15, 50, 14);
+        doc.addImage(pastorSig, 'PNG', box.x, box.y, box.w, box.h);
+      } catch (e) {
+        console.warn('Could not add pastor signature to normal PDF:', e);
+      }
+    }
     doc.line(pageWidth - rightMargin - 75, signatureY, pageWidth - rightMargin - 5, signatureY);
     doc.setFont('helvetica', 'bold');
     doc.setFontSize(8);
