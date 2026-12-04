@@ -3,9 +3,9 @@ import { UserSession, ReceiptRecord } from '../types';
 import { getReceipts, saveReceipt, deleteReceipt, getSettings, saveSettings, SystemSettings, saveUser, getUsers } from '../services/storageService';
 import { valorPorExtenso } from '../services/extensoService';
 import { removeSignatureBackground, calcContainedSignatureBox } from '../services/signatureService';
-import { getPastorForInstitution } from '../services/reportPdfService';
+import { getPastorForInstitution, getDefaultLogoDataUrl } from '../services/reportPdfService';
+import { renderReceiptToPngBlob, triggerBlobDownload } from '../services/receiptImageService';
 import { jsPDF } from 'jspdf';
-import html2canvas from 'html2canvas';
 import { 
   Receipt, Plus, Search, Printer, Trash2, CheckCircle2, FileText, User, Building, 
   DollarSign, Calendar, AlertCircle, Coins, Sparkles, TrendingUp, HandCoins, Share2, 
@@ -172,7 +172,12 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
   const parseVal = (str: string): number => {
     if (!str) return 0;
-    const clean = str.replace(/[^\d.,]/g, '').replace(',', '.');
+    let clean = str.replace(/[^\d.,]/g, '');
+    if (clean.includes(',') && clean.includes('.')) {
+      clean = clean.replace(/\./g, '').replace(',', '.');
+    } else if (clean.includes(',')) {
+      clean = clean.replace(',', '.');
+    }
     const v = parseFloat(clean);
     return isNaN(v) ? 0 : v;
   };
@@ -1650,13 +1655,28 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   // EXPORTADORES PDF (A4 1 VIA GRANDE, A4 2 VIAS, A4 MULTI/3 VIAS, A5)
   // ----------------------------------------------------
   
-  // 1) Export PDF A4 - 1 Recibo Único Grande e Limpo (Sem Informações Extras)
+  // 1) Export PDF A4 - 1 Recibo Único Grande e Limpo
   const exportPDF_A4_Single = async (receipt: ReceiptRecord) => {
-    const settings = await getSettings();
-    const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }) as any;
-    drawSingleViaLarge(doc, receipt, settings, signatureLayout);
-    const safeNum = receipt.number.replace(/[\/\\]/g, '-');
-    doc.save(`Recibo_ADGU_${safeNum}_A4_Grande.pdf`);
+    try {
+      const [loadedSettings, defaultLogo] = await Promise.all([
+        getSettings(),
+        getDefaultLogoDataUrl().catch(() => null),
+      ]);
+      const settings: SystemSettings = {
+        ...loadedSettings,
+        logo: loadedSettings.logo || defaultLogo || '',
+      };
+      const doc = new jsPDF({ orientation: 'portrait', unit: 'mm', format: 'a4' }) as any;
+      drawSingleViaLarge(doc, receipt, settings, signatureLayout);
+      const safeNum = (receipt.number || 'recibo').replace(/[\/\\]/g, '-');
+      const pdfBlob = doc.output('blob');
+      triggerBlobDownload(pdfBlob, `Recibo_ADGU_${safeNum}.pdf`);
+      setSuccessMsg("PDF do recibo baixado com sucesso!");
+      setTimeout(() => setSuccessMsg(null), 3500);
+    } catch (err) {
+      console.error("Erro ao gerar PDF do recibo:", err);
+      showError("Erro ao gerar o PDF do recibo.");
+    }
   };
 
   // 2) Export PDF A4 - 2 Vias (Padrão 2 Vias com Serrilhado de Corte)
@@ -1835,51 +1855,23 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
   };
 
   // ----------------------------------------------------
-  // BAIXAR RECIBO EM FOTO / IMAGEM (PNG EM ALTA RESOLUÇÃO)
+  // BAIXAR RECIBO EM FOTO / IMAGEM (PNG EM ALTA RESOLUÇÃO - CANVAS NATIVO)
   // ----------------------------------------------------
-  const downloadReceiptAsImage = async (rec: ReceiptRecord, elementIdOverride?: string) => {
+  const downloadReceiptAsImage = async (rec: ReceiptRecord) => {
     setIsExportingImage(true);
-    setReceiptToExportImage(rec);
     try {
-      // Pequena pausa para garantir montagem do elemento no DOM
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const targetId = elementIdOverride || `receipt-card-${rec.id || 'preview'}`;
-      let element = document.getElementById(targetId);
-      if (!element) {
-        element = document.getElementById('receipt-hidden-photo-export');
-      }
-
-      if (!element) {
-        showError("Não foi possível localizar o recibo para gerar a foto.");
-        return;
-      }
-
-      const canvas = await html2canvas(element, {
-        scale: 2.5,
-        useCORS: true,
-        allowTaint: true,
-        backgroundColor: '#ffffff',
-        logging: false,
-      });
-
-      const dataUrl = canvas.toDataURL('image/png');
+      const settings = churchSettings || (await getSettings().catch(() => null));
+      const { blob } = await renderReceiptToPngBlob(rec, settings, signatureLayout);
       const safeNum = (rec.number || 'recibo').replace(/[\/\\]/g, '-');
-      const link = document.createElement('a');
-      link.href = dataUrl;
-      link.download = `Recibo_Foto_ADGU_${safeNum}.png`;
-      document.body.appendChild(link);
-      link.click();
-      document.body.removeChild(link);
+      triggerBlobDownload(blob, `Recibo_Foto_ADGU_${safeNum}.png`);
 
       setSuccessMsg("Foto do recibo baixada com sucesso!");
       setTimeout(() => setSuccessMsg(null), 3500);
     } catch (err) {
       console.error("Erro ao gerar foto do recibo:", err);
-      showError("Erro ao exportar a foto do recibo.");
+      showError("Não foi possível gerar a foto do recibo.");
     } finally {
       setIsExportingImage(false);
-      setReceiptToExportImage(null);
     }
   };
 
@@ -2351,7 +2343,7 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
         <div>
           <h1 className="text-xl sm:text-2xl font-black text-slate-900 tracking-tight">Recibos</h1>
           <p className="text-xs sm:text-sm text-slate-500 mt-0.5">
-            Preencha os dados para gerar e baixar a foto do recibo.
+            Preencha os dados para gerar e baixar o recibo em foto ou PDF.
           </p>
         </div>
 
@@ -2990,6 +2982,17 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
 
                 <button
                   type="button"
+                  onClick={() => {
+                    const selectedList = filteredReceipts.filter((r) => selectedHistoryIds.includes(r.id));
+                    exportPDF_A4_Multi(selectedList);
+                  }}
+                  className="min-h-[40px] px-4 py-2 bg-[#1d4ed8] hover:bg-blue-700 text-white rounded-lg text-xs font-bold flex items-center gap-1.5"
+                >
+                  <Download size={14} /> Baixar PDF
+                </button>
+
+                <button
+                  type="button"
                   onClick={() => setSelectedHistoryIds([])}
                   className="min-h-[38px] px-3 py-2 text-slate-300 hover:text-white text-xs font-semibold"
                 >
@@ -3087,15 +3090,23 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                           onClick={() => setViewingReceiptModal(r)}
                           className="min-h-[40px] flex-1 px-3 py-2 rounded-lg bg-[#1d4ed8] text-white font-semibold text-xs flex items-center justify-center gap-1.5"
                         >
-                          <Eye size={14} /> Abrir Recibo
+                          <Eye size={14} /> Abrir
                         </button>
                         <button
                           type="button"
                           onClick={() => downloadReceiptAsImage(r)}
-                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50"
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-emerald-700 hover:bg-emerald-50"
                           title="Baixar foto"
                         >
                           <Camera size={16} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => exportPDF_A4_Single(r)}
+                          className="min-w-[40px] min-h-[40px] flex items-center justify-center rounded-lg border border-slate-200 text-[#1d4ed8] hover:bg-blue-50"
+                          title="Baixar PDF"
+                        >
+                          <Download size={16} />
                         </button>
                         <button
                           type="button"
@@ -3192,9 +3203,17 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                                 type="button"
                                 onClick={() => downloadReceiptAsImage(r)}
                                 title="Baixar foto do recibo"
-                                className="p-2 rounded-lg border border-slate-200 text-slate-600 hover:bg-slate-100"
+                                className="p-2 rounded-lg border border-slate-200 text-emerald-700 hover:bg-emerald-50"
                               >
                                 <Camera size={14} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => exportPDF_A4_Single(r)}
+                                title="Baixar PDF do recibo"
+                                className="p-2 rounded-lg border border-slate-200 text-[#1d4ed8] hover:bg-blue-50"
+                              >
+                                <Download size={14} />
                               </button>
                               <button
                                 type="button"
@@ -3413,16 +3432,27 @@ export const ReceiptGenerator: React.FC<ReceiptGeneratorProps> = ({ session }) =
                 </button>
               </div>
 
-              {/* Opção única de download: Baixar Foto */}
-              <button
-                type="button"
-                disabled={isExportingImage}
-                onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
-                className="w-full min-h-[48px] px-5 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 shadow-sm"
-              >
-                <Camera size={18} />
-                <span>{isExportingImage ? 'Gerando foto...' : 'Baixar Foto'}</span>
-              </button>
+              {/* Opções diretas de download: Baixar Foto e Baixar PDF */}
+              <div className="grid grid-cols-2 gap-2.5">
+                <button
+                  type="button"
+                  disabled={isExportingImage}
+                  onClick={() => downloadReceiptAsImage(viewingReceiptModal)}
+                  className="min-h-[48px] px-4 py-3 bg-emerald-600 hover:bg-emerald-700 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 disabled:opacity-60 shadow-sm"
+                >
+                  <Camera size={18} />
+                  <span>{isExportingImage ? 'Gerando...' : 'Baixar Foto'}</span>
+                </button>
+
+                <button
+                  type="button"
+                  onClick={() => exportPDF_A4_Single(viewingReceiptModal)}
+                  className="min-h-[48px] px-4 py-3 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-sm font-bold flex items-center justify-center gap-2 shadow-sm"
+                >
+                  <Download size={18} />
+                  <span>Baixar PDF</span>
+                </button>
+              </div>
             </div>
 
             {/* Pré-visualização do Recibo */}

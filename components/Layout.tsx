@@ -32,24 +32,6 @@ export const Layout: React.FC<LayoutProps> = ({ children, session, currentView, 
 
   const activeNavItem = filteredNav.find(item => item.id === currentView);
 
-  const mobileBottomTabs = session.role === 'ADMIN'
-    ? [
-        navItems.find(i => i.id === 'DASHBOARD')!,
-        navItems.find(i => i.id === 'HISTORY')!,
-        navItems.find(i => i.id === 'REPORT_NEW')!,
-        navItems.find(i => i.id === 'RECEIPTS')!,
-      ]
-    : [
-        navItems.find(i => i.id === 'HISTORY')!,
-        navItems.find(i => i.id === 'REPORT_NEW')!,
-        navItems.find(i => i.id === 'RECEIPTS')!,
-        navItems.find(i => i.id === 'SIGNATURES')!,
-      ];
-
-  const isDrawerItemActive = session.role === 'ADMIN'
-    ? ['SIGNATURES', 'USERS', 'TRASH', 'SETTINGS'].includes(currentView)
-    : ['USERS', 'TRASH', 'SETTINGS'].includes(currentView);
-
   useEffect(() => {
     const updatePendingCount = async () => {
       try {
@@ -178,72 +160,17 @@ export const Layout: React.FC<LayoutProps> = ({ children, session, currentView, 
           <button
             type="button"
             onClick={() => setIsSidebarOpen(true)}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-blue-50 text-[#1d4ed8] border border-blue-200/70 rounded-xl active-scale"
-            aria-label="Abrir menu"
+            className="min-h-[42px] px-3 flex items-center justify-center gap-1.5 bg-blue-50 text-[#1d4ed8] border border-blue-200/70 rounded-xl active-scale"
+            aria-label="Abrir menu lateral"
           >
-            <Menu size={20} />
+            <Menu size={19} />
+            <span className="text-[11px] font-black uppercase tracking-wider">Menu</span>
           </button>
         </header>
 
         <main className="flex-1 overflow-y-auto scroll-container px-3 py-4 sm:p-6 lg:p-10 print:overflow-visible print:p-0 print:m-0">
-          <div className="max-w-5xl mx-auto pb-24 lg:pb-10 print:max-w-none print:pb-0 print:m-0">{children}</div>
+          <div className="max-w-5xl mx-auto pb-10 print:max-w-none print:pb-0 print:m-0">{children}</div>
         </main>
-
-        {/* Mobile Bottom Tab Bar (Thumb-Zone Ergonomics) */}
-        <nav
-          aria-label="Navegação principal móvel"
-          className="lg:hidden print:hidden fixed bottom-0 inset-x-0 z-50 bg-white/95 backdrop-blur-xl border-t border-slate-200/90 shadow-[0_-4px_20px_rgba(15,23,42,0.06)] pb-safe"
-        >
-          <div className="grid grid-cols-5 h-16 px-1">
-            {mobileBottomTabs.map((item) => {
-              const isActive = currentView === item.id;
-              return (
-                <button
-                  key={item.id}
-                  type="button"
-                  onClick={() => {
-                    setIsSidebarOpen(false);
-                    onViewChange(item.id);
-                  }}
-                  className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl transition-colors active-scale ${
-                    isActive ? 'text-[#1d4ed8]' : 'text-slate-500'
-                  }`}
-                >
-                  {isActive && (
-                    <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full bg-[#1d4ed8]" />
-                  )}
-                  <div className="relative">
-                    <item.icon size={20} strokeWidth={isActive ? 2.4 : 2} />
-                    {item.id === 'HISTORY' && pendingCount > 0 && (
-                      <span className="absolute -top-1.5 -right-2.5 min-w-[16px] h-4 px-1 rounded-full bg-[#1d4ed8] text-white text-[9px] font-black flex items-center justify-center leading-none">
-                        {pendingCount > 9 ? '9+' : pendingCount}
-                      </span>
-                    )}
-                  </div>
-                  <span className={`text-[10px] leading-none truncate max-w-full px-0.5 ${isActive ? 'font-black' : 'font-semibold'}`}>
-                    {item.shortLabel}
-                  </span>
-                </button>
-              );
-            })}
-
-            <button
-              type="button"
-              onClick={() => setIsSidebarOpen(true)}
-              className={`relative flex flex-col items-center justify-center gap-1 min-h-[48px] rounded-xl transition-colors active-scale ${
-                isDrawerItemActive || isSidebarOpen ? 'text-[#1d4ed8]' : 'text-slate-500'
-              }`}
-            >
-              {isDrawerItemActive && (
-                <span className="absolute top-0 left-1/2 -translate-x-1/2 w-8 h-0.5 rounded-full bg-[#1d4ed8]" />
-              )}
-              <Menu size={20} strokeWidth={isDrawerItemActive ? 2.4 : 2} />
-              <span className={`text-[10px] leading-none ${isDrawerItemActive ? 'font-black' : 'font-semibold'}`}>
-                {session.role === 'ADMIN' ? 'Mais' : 'Menu'}
-              </span>
-            </button>
-          </div>
-        </nav>
       </div>
     </div>
   );

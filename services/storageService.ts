@@ -1310,32 +1310,46 @@ export const isCompetenceLocked = (_reportDate: string, _closingDay: number): bo
 // ---------------- RECEIPTS ----------------
 export const getReceipts = async (institutionName?: string): Promise<ReceiptRecord[]> => {
   const query = institutionName ? `?institution=${encodeURIComponent(institutionName)}` : '';
+  let localList: ReceiptRecord[] = [];
+  try {
+    const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
+    localList = data ? JSON.parse(data) : [];
+  } catch {}
+
+  let mergedList: ReceiptRecord[] = [...localList];
+
   try {
     const apiRes = await apiFetch<ReceiptRecord[]>(`/api/receipts${query}`);
     if (apiRes && Array.isArray(apiRes)) {
+      const byId = new Map<string, ReceiptRecord>();
+      for (const item of localList) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+      for (const item of apiRes) {
+        if (item && item.id) byId.set(item.id, item);
+      }
+      mergedList = Array.from(byId.values());
       if (!institutionName || institutionName === 'ALL') {
         try {
-          localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(apiRes));
+          const compact = mergedList.map((r) => ({
+            ...r,
+            treasurerSignature: undefined,
+            pastorSignature: undefined,
+          }));
+          localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(compact));
         } catch {}
       }
-      return apiRes;
     }
   } catch (err) {
     console.warn("API getReceipts fallback:", err);
   }
 
-  try {
-    const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
-    let list: ReceiptRecord[] = data ? JSON.parse(data) : [];
-    if (institutionName && institutionName !== 'ALL') {
-      const target = institutionName.trim().toLowerCase();
-      list = list.filter(r => (r.institutionName || '').trim().toLowerCase() === target);
-    }
-    return list.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
-  } catch (e) {
-    console.error("Erro ao carregar recibos:", e);
-    return [];
+  let result = mergedList;
+  if (institutionName && institutionName !== 'ALL') {
+    const target = institutionName.trim().toLowerCase();
+    result = result.filter(r => (r.institutionName || '').trim().toLowerCase() === target);
   }
+  return result.sort((a, b) => (b.createdAt || '').localeCompare(a.createdAt || ''));
 };
 
 export const saveReceipt = async (receipt: ReceiptRecord) => {
@@ -1351,17 +1365,32 @@ export const saveReceipt = async (receipt: ReceiptRecord) => {
   try {
     const data = localStorage.getItem(STORAGE_KEYS.RECEIPTS);
     const list: ReceiptRecord[] = data ? JSON.parse(data) : [];
+    // Remove duplicated base64 signatures from receipt list cache (signatures are loaded from settings/localStorage)
+    const compactReceipt: ReceiptRecord = {
+      ...receipt,
+      treasurerSignature: undefined,
+      pastorSignature: undefined,
+    };
     const idx = list.findIndex(r => r.id === receipt.id);
     if (idx > -1) {
-      list[idx] = receipt;
+      list[idx] = compactReceipt;
     } else {
-      list.unshift(receipt);
+      list.unshift(compactReceipt);
     }
-    localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(list));
+    try {
+      localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(list));
+    } catch {
+      // Fallback if storage is nearly full: keep latest 80 compact receipts
+      const trimmed = list.slice(0, 80).map((r) => ({
+        ...r,
+        treasurerSignature: undefined,
+        pastorSignature: undefined,
+      }));
+      localStorage.setItem(STORAGE_KEYS.RECEIPTS, JSON.stringify(trimmed));
+    }
     notifyUpdate('receipts-updated');
   } catch (e) {
-    console.error("Erro ao salvar recibo:", e);
-    throw e;
+    console.error("Erro ao salvar recibo localmente:", e);
   }
 };
 
