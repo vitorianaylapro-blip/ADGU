@@ -11,6 +11,7 @@ import { ReceiptGenerator } from './components/ReceiptGenerator';
 import { SignatureManager } from './components/SignatureManager';
 import { Logo } from './components/Logo';
 import { UserSession, FinancialReport } from './types';
+import { ReportDraft } from './services/draftService';
 import { loginUser } from './services/storageService';
 import { Lock, UserCircle, ArrowRight, RefreshCw, AlertCircle } from 'lucide-react';
 
@@ -20,6 +21,7 @@ const App: React.FC = () => {
   const [session, setSession] = useState<UserSession | null>(null);
   const [currentView, setCurrentView] = useState<ViewType>('HISTORY');
   const [editingReport, setEditingReport] = useState<FinancialReport | null>(null);
+  const [selectedDraft, setSelectedDraft] = useState<ReportDraft | null>(null);
   const [isReadOnly, setIsReadOnly] = useState(false);
   const [loginUsername, setLoginUsername] = useState('');
   const [loginPassword, setLoginPassword] = useState('');
@@ -89,9 +91,26 @@ const App: React.FC = () => {
   };
 
   const handleOpenReport = (report: FinancialReport, readOnly: boolean = false) => {
+    setSelectedDraft(null);
     setEditingReport(report);
     setIsReadOnly(readOnly);
     setCurrentView('REPORT_NEW');
+  };
+
+  const handleOpenDraft = (draft: ReportDraft) => {
+    setEditingReport(null);
+    setSelectedDraft(draft);
+    setIsReadOnly(false);
+    setCurrentView('REPORT_NEW');
+  };
+
+  const handleViewChange = (nextView: ViewType) => {
+    if (nextView === 'REPORT_NEW') {
+      setEditingReport(null);
+      setSelectedDraft(null);
+      setIsReadOnly(false);
+    }
+    setCurrentView(nextView);
   };
 
   const renderContent = () => {
@@ -100,17 +119,20 @@ const App: React.FC = () => {
       case 'DASHBOARD': return <AdminDashboard session={session} />;
       case 'REPORT_NEW': return (
         <ReportForm 
+          key={selectedDraft?.id || editingReport?.id || 'new-report'}
           session={session} 
           initialData={editingReport || undefined}
+          initialDraft={selectedDraft || undefined}
           readOnly={isReadOnly}
-          onFinished={() => { setEditingReport(null); setIsReadOnly(false); setCurrentView('HISTORY'); }} 
-          onCancel={() => { setEditingReport(null); setIsReadOnly(false); setCurrentView('HISTORY'); }} 
+          onFinished={() => { setEditingReport(null); setSelectedDraft(null); setIsReadOnly(false); setCurrentView('HISTORY'); }} 
+          onCancel={() => { setEditingReport(null); setSelectedDraft(null); setIsReadOnly(false); setCurrentView('HISTORY'); }} 
         />
       );
       case 'HISTORY': return (
         <ReportHistory 
           session={session} 
           onEdit={(rep, ro) => handleOpenReport(rep, ro)}
+          onResumeDraft={handleOpenDraft}
           onBack={() => setCurrentView('HISTORY')} 
           onGoToTrash={() => setCurrentView('TRASH')}
         />
@@ -120,7 +142,7 @@ const App: React.FC = () => {
       case 'USERS': return <UserManagement session={session} />;
       case 'TRASH': return <TrashManager session={session} />;
       case 'SETTINGS': return <Settings />;
-      default: return <ReportHistory session={session} onEdit={handleOpenReport} onBack={() => setCurrentView('HISTORY')} onGoToTrash={() => setCurrentView('TRASH')} />;
+      default: return <ReportHistory session={session} onEdit={handleOpenReport} onResumeDraft={handleOpenDraft} onBack={() => setCurrentView('HISTORY')} onGoToTrash={() => setCurrentView('TRASH')} />;
     }
   };
 
@@ -201,7 +223,7 @@ const App: React.FC = () => {
   }
 
   return (
-    <Layout session={session} currentView={currentView} onViewChange={setCurrentView} onLogout={() => { setSession(null); setLoginUsername(''); setLoginPassword(''); setCurrentView('HISTORY'); }}>
+    <Layout session={session} currentView={currentView} onViewChange={handleViewChange} onLogout={() => { setSession(null); setEditingReport(null); setSelectedDraft(null); setLoginUsername(''); setLoginPassword(''); setCurrentView('HISTORY'); }}>
       {renderContent()}
     </Layout>
   );

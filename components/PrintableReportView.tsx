@@ -39,8 +39,8 @@ const DottedRow: React.FC<{
       : 'text-[#0f172a] font-bold';
 
   return (
-    <div className="flex items-baseline justify-between gap-2 py-1.5 sm:py-1 text-[11px] sm:text-xs print:text-[10px] leading-snug">
-      <div className="flex items-center gap-1.5 min-w-0 max-w-[66%] sm:max-w-[68%]">
+    <div className="flex items-start sm:items-baseline print:items-baseline justify-between gap-3 sm:gap-2 py-2.5 sm:py-1 print:py-1 text-xs sm:text-xs print:text-[10px] leading-snug">
+      <div className="flex flex-col sm:flex-row sm:items-center print:flex-row print:items-center gap-0.5 sm:gap-1.5 flex-1 sm:flex-none min-w-0 sm:max-w-[68%] print:max-w-[68%]">
         <span
           className={`uppercase tracking-wide break-words ${
             bold ? 'font-black text-[#0f172a]' : 'font-semibold text-[#1e293b]'
@@ -49,16 +49,16 @@ const DottedRow: React.FC<{
           {label}
         </span>
         {badge && (
-          <span className="text-[8px] font-black uppercase px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 print:border print:border-emerald-600 shrink-0 hidden sm:inline print:inline">
+          <span className="text-[9px] sm:text-[8px] font-bold sm:font-black uppercase sm:px-1.5 sm:py-0.5 sm:rounded text-emerald-700 sm:bg-emerald-100 sm:text-emerald-800 print:bg-emerald-100 print:text-emerald-800 print:px-1.5 print:py-0.5 print:rounded print:border print:border-emerald-600 shrink-0">
             {badge}
           </span>
         )}
       </div>
       <span
-        className="flex-1 mx-1 sm:mx-2 border-b-2 border-dotted border-slate-300 print:border-slate-400 min-w-[12px]"
+        className="hidden sm:block print:block flex-1 mx-2 border-b-2 border-dotted border-slate-300 print:border-slate-400 min-w-[12px]"
         aria-hidden="true"
       />
-      <span className={`shrink-0 tabular-nums font-mono ${valueClass}`}>
+      <span className={`shrink-0 whitespace-nowrap tabular-nums font-mono text-right ${valueClass}`}>
         {formatBRL(value)}
       </span>
     </div>
@@ -122,41 +122,104 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
         className={`bg-white text-[#0f172a] font-sans border border-slate-200 rounded-2xl shadow-sm overflow-hidden max-w-[210mm] mx-auto print:border-0 print:shadow-none print:rounded-none print:max-w-none print:w-full ${className}`}
       >
         {/* Cabeçalho do Relatório Geral Consolidado */}
-        <div className="bg-[#f8fafc] border-b border-slate-200 px-3.5 py-4 sm:px-8 sm:py-5 flex items-start sm:items-center gap-3 sm:gap-5 print:px-4 print:py-3">
-          {settings?.logo ? (
-            <img
-              src={settings.logo}
-              alt="Logo"
-              className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0"
-            />
-          ) : (
-            <Logo size="sm" className="w-11 h-11 sm:w-14 sm:h-14 shrink-0" />
-          )}
+        <div className="bg-[#f8fafc] border-b border-slate-200 px-4 py-4 sm:px-8 sm:py-5 print:px-4 print:py-3 space-y-3 sm:space-y-0 sm:flex sm:items-center sm:gap-5 print:flex print:items-center print:gap-5">
+          <div className="flex items-center gap-3 sm:contents print:contents">
+            {settings?.logo ? (
+              <img
+                src={settings.logo}
+                alt="Logo"
+                className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0"
+              />
+            ) : (
+              <Logo size="sm" className="w-11 h-11 sm:w-14 sm:h-14 shrink-0" />
+            )}
+            <div className="min-w-0 sm:hidden print:hidden">
+              <p className="text-[10px] font-black text-[#1d4ed8] uppercase tracking-wider">
+                Relatório Geral Consolidado (ADM)
+              </p>
+              <h2 className="text-sm font-black text-[#0f172a] uppercase tracking-tight leading-snug">
+                {institutionTitle}
+              </h2>
+            </div>
+          </div>
+
           <div className="space-y-0.5 min-w-0 flex-1">
-            <h2 className="text-xs sm:text-base font-black text-[#0f172a] uppercase tracking-tight leading-snug">
+            <h2 className="hidden sm:block print:block text-base font-black text-[#0f172a] uppercase tracking-tight leading-snug">
               {institutionTitle}
             </h2>
-            <div className="inline-block bg-blue-100 text-[#1d4ed8] text-[8.5px] sm:text-[9px] font-black uppercase px-2 py-0.5 rounded tracking-wider mb-0.5">
+            <div className="hidden sm:inline-block print:inline-block bg-blue-100 text-[#1d4ed8] text-[9px] font-black uppercase px-2 py-0.5 rounded tracking-wider mb-0.5">
               RELATÓRIO FINANCEIRO GERAL CONSOLIDADO (ADM)
             </div>
-            <p className="text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase leading-snug">
-              CNPJ: <span className="font-black text-slate-900">{cnpj}</span>
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase leading-snug">
-              PR. PRESIDENTE:{' '}
-              <span className="font-black text-slate-900">{president}</span>
-            </p>
-            <p className="text-[10px] sm:text-[11px] font-black text-[#1d4ed8] uppercase leading-snug pt-0.5 flex flex-wrap gap-x-2">
-              <span>COMPETÊNCIA: {data.competence}</span>
+
+            {/* Mobile unboxed 2-col metadata */}
+            <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 pt-2.5 border-t border-slate-200/80 sm:hidden print:hidden">
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-slate-400">Competência</span>
+                <span className="block text-xs font-black text-[#1d4ed8] uppercase truncate">{data.competence}</span>
+              </div>
+              <div>
+                <span className="block text-[9px] font-bold uppercase text-slate-400">CNPJ</span>
+                <span className="block text-xs font-bold text-slate-800 tabular-nums">{cnpj}</span>
+              </div>
+              <div className="col-span-2">
+                <span className="block text-[9px] font-bold uppercase text-slate-400">Pr. Presidente</span>
+                <span className="block text-xs font-bold text-slate-900 uppercase">{president}</span>
+              </div>
               {data.dateRangeLabel && (
-                <span className="font-bold text-slate-600">• PERÍODO: {data.dateRangeLabel}</span>
+                <div className="col-span-2">
+                  <span className="block text-[9px] font-bold uppercase text-slate-400">Período</span>
+                  <span className="block text-xs font-bold text-slate-800">{data.dateRangeLabel}</span>
+                </div>
               )}
-            </p>
+            </div>
+
+            {/* Desktop & Print metadata */}
+            <div className="hidden sm:block print:block space-y-0.5">
+              <p className="text-[11px] font-bold text-slate-700 uppercase leading-snug">
+                CNPJ: <span className="font-black text-slate-900">{cnpj}</span>
+              </p>
+              <p className="text-[11px] font-bold text-slate-700 uppercase leading-snug">
+                PR. PRESIDENTE:{' '}
+                <span className="font-black text-slate-900">{president}</span>
+              </p>
+              <p className="text-[11px] font-black text-[#1d4ed8] uppercase leading-snug pt-0.5 flex flex-wrap gap-x-2">
+                <span>COMPETÊNCIA: {data.competence}</span>
+                {data.dateRangeLabel && (
+                  <span className="font-bold text-slate-600">• PERÍODO: {data.dateRangeLabel}</span>
+                )}
+              </p>
+            </div>
+          </div>
+        </div>
+
+        {/* Resumo Rápido Mobile (Consolidado) */}
+        <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white border-b border-slate-200 sm:hidden print:hidden">
+          <div className="px-2 py-2.5 text-center min-w-0">
+            <span className="block text-[9px] font-black uppercase text-slate-400">Receita</span>
+            <span className="block text-xs font-black text-emerald-700 tabular-nums truncate mt-0.5">
+              {formatBRL(data.totalRevenue)}
+            </span>
+          </div>
+          <div className="px-2 py-2.5 text-center min-w-0">
+            <span className="block text-[9px] font-black uppercase text-slate-400">Despesa</span>
+            <span className="block text-xs font-black text-rose-600 tabular-nums truncate mt-0.5">
+              {formatBRL(data.totalExpense)}
+            </span>
+          </div>
+          <div className="px-2 py-2.5 text-center min-w-0">
+            <span className="block text-[9px] font-black uppercase text-slate-400">Resultado</span>
+            <span
+              className={`block text-xs font-black tabular-nums truncate mt-0.5 ${
+                data.surplusOrDeficit < 0 ? 'text-rose-700' : 'text-[#1d4ed8]'
+              }`}
+            >
+              {formatBRL(data.surplusOrDeficit)}
+            </span>
           </div>
         </div>
 
         {/* Corpo do Relatório Geral */}
-        <div className="px-3.5 py-4 sm:px-8 sm:py-6 space-y-5 sm:space-y-6 print:px-4 print:py-4 print:space-y-4">
+        <div className="px-4 py-4 sm:px-8 sm:py-6 space-y-5 sm:space-y-6 print:px-4 print:py-4 print:space-y-4">
           {/* RECEITA */}
           <div>
             <div className="bg-[#1d4ed8] text-white px-3.5 py-1.5 rounded-lg mb-2.5">
@@ -186,7 +249,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
             <div className="bg-[#1d4ed8] text-white px-3.5 py-1.5 rounded-lg mb-2.5">
               <h3 className="text-xs font-black uppercase tracking-widest">RESUMO FINANCEIRO GERAL</h3>
             </div>
-            <div className="bg-blue-50/50 border border-blue-100 rounded-xl px-4 py-3 space-y-1.5 print:bg-transparent print:border-slate-300">
+            <div className="bg-blue-50/50 border border-blue-100 rounded-xl px-3.5 py-2.5 sm:px-4 sm:py-3 divide-y divide-blue-100/70 sm:divide-y-0 sm:space-y-1.5 print:bg-transparent print:border-slate-300">
               <DottedRow
                 label="RECEITA TOTAL"
                 value={data.totalRevenue}
@@ -352,7 +415,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
           )}
 
           {/* Assinaturas */}
-          <div className="grid grid-cols-2 gap-4 sm:gap-10 pt-5 sm:pt-6 px-1 sm:px-4 print:pt-5">
+          <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-6 sm:gap-10 pt-5 sm:pt-6 px-2 sm:px-4 print:pt-5">
             <div className="text-center">
               <div className="h-14 flex items-center justify-center">
                 {treasurerSig ? (
@@ -407,41 +470,93 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
       className={`bg-white text-[#0f172a] font-sans border border-slate-200 rounded-2xl shadow-sm overflow-hidden max-w-[210mm] mx-auto print:border-0 print:shadow-none print:rounded-none print:max-w-none print:w-full ${className}`}
     >
       {/* Cabeçalho do Relatório Normal */}
-      <div className="bg-[#f8fafc] border-b border-slate-200 px-3.5 py-4 sm:px-8 sm:py-5 flex items-start sm:items-center gap-3 sm:gap-5 print:px-4 print:py-3">
-        {settings?.logo ? (
-          <img
-            src={settings.logo}
-            alt="Logo"
-            className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0"
-          />
-        ) : (
-          <Logo size="sm" className="w-11 h-11 sm:w-14 sm:h-14 shrink-0" />
-        )}
-        <div className="space-y-1 flex-1 min-w-0">
-          <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-            <span className="text-[8.5px] sm:text-[9px] font-black uppercase px-2 py-0.5 rounded bg-blue-100 text-[#1d4ed8] border border-blue-200">
+      <div className="bg-[#f8fafc] border-b border-slate-200 px-4 py-4 sm:px-8 sm:py-5 print:px-4 print:py-3 space-y-3 sm:space-y-0 sm:flex sm:items-center sm:gap-5 print:flex print:items-center print:gap-5">
+        <div className="flex items-center gap-3 sm:contents print:contents">
+          {settings?.logo ? (
+            <img
+              src={settings.logo}
+              alt="Logo"
+              className="w-11 h-11 sm:w-14 sm:h-14 object-contain shrink-0"
+            />
+          ) : (
+            <Logo size="sm" className="w-11 h-11 sm:w-14 sm:h-14 shrink-0" />
+          )}
+          <div className="min-w-0 flex-1 sm:hidden print:hidden">
+            <p className="text-[10px] font-black text-[#1d4ed8] uppercase tracking-wider">
+              {normData.isMonthlyConsolidated
+                ? 'Consolidado da Congregação'
+                : isReportExemptFromDiscount(report as any) || report.noDiscount
+                ? 'Relatório Financeiro Mensal'
+                : 'Relatório Financeiro Semanal'}
+              {normData.isMonthlyConsolidated && normData.weeklyCount !== undefined
+                ? ` · ${normData.weeklyCount} sem.`
+                : ''}
+            </p>
+            <h2 className="text-sm font-black text-[#0f172a] uppercase tracking-tight leading-snug">
+              {unitName}
+            </h2>
+            <p className="text-[10px] font-bold text-slate-500 uppercase truncate">
+              {institutionTitle}
+            </p>
+          </div>
+        </div>
+
+        {/* Mobile unboxed 2-col metadata */}
+        <div className="grid grid-cols-2 gap-x-3 gap-y-2 pt-2.5 border-t border-slate-200/80 sm:hidden print:hidden">
+          <div>
+            <span className="block text-[9px] font-bold uppercase text-slate-400">Data</span>
+            <span className="block text-xs font-black text-slate-900 tabular-nums">{dateFormatted}</span>
+          </div>
+          <div>
+            <span className="block text-[9px] font-bold uppercase text-slate-400">Competência</span>
+            <span className="block text-xs font-black text-[#1d4ed8] tabular-nums">{competence}</span>
+          </div>
+          <div>
+            <span className="block text-[9px] font-bold uppercase text-slate-400">Tesoureiro</span>
+            <span className="block text-xs font-bold text-slate-800 uppercase truncate">{treasurerName}</span>
+          </div>
+          <div>
+            <span className="block text-[9px] font-bold uppercase text-slate-400">CNPJ</span>
+            <span className="block text-xs font-bold text-slate-800 tabular-nums">{cnpj}</span>
+          </div>
+          <div className="col-span-2">
+            <span className="block text-[9px] font-bold uppercase text-slate-400">Pr. Presidente</span>
+            <span className="block text-xs font-bold text-slate-800 uppercase">{president}</span>
+          </div>
+          {normData.isMonthlyConsolidated && normData.weeklyDates && normData.weeklyDates.length > 0 && (
+            <div className="col-span-2">
+              <span className="block text-[9px] font-bold uppercase text-slate-400">Semanas Incluídas</span>
+              <span className="block text-[11px] font-bold text-slate-700">{normData.weeklyDates.join(' • ')}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Desktop & Print Header */}
+        <div className="hidden sm:block print:block space-y-1 flex-1 min-w-0">
+          <div className="flex items-center gap-2 flex-wrap">
+            <span className="text-[9px] font-black uppercase px-2 py-0.5 rounded bg-blue-100 text-[#1d4ed8] border border-blue-200">
               {normData.isMonthlyConsolidated
                 ? 'RELATÓRIO CONSOLIDADO DA CONGREGAÇÃO'
                 : isReportExemptFromDiscount(report as any) || report.noDiscount
                 ? 'RELATÓRIO FINANCEIRO MENSAL'
                 : 'RELATÓRIO FINANCEIRO SEMANAL'}
             </span>
-            <span className="text-[9.5px] sm:text-[10px] font-black text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
+            <span className="text-[10px] font-black text-slate-700 bg-white px-2 py-0.5 rounded border border-slate-200">
               {normData.isMonthlyConsolidated ? 'COMPETÊNCIA: ' : 'DATA: '}
               <span className="text-[#1d4ed8] font-black">
                 {normData.isMonthlyConsolidated ? competence : dateFormatted}
               </span>
             </span>
             {normData.isMonthlyConsolidated && normData.weeklyCount !== undefined && (
-              <span className="text-[8.5px] sm:text-[9px] font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
+              <span className="text-[9px] font-black text-emerald-800 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded">
                 {normData.weeklyCount} SEMANA{normData.weeklyCount !== 1 ? 'S' : ''}
               </span>
             )}
           </div>
-          <h2 className="text-xs sm:text-base font-black text-[#0f172a] uppercase tracking-tight leading-snug">
+          <h2 className="text-base font-black text-[#0f172a] uppercase tracking-tight leading-snug">
             {institutionTitle}
           </h2>
-          <p className="text-[11px] sm:text-xs font-black text-[#1d4ed8] uppercase tracking-wide leading-snug">
+          <p className="text-xs font-black text-[#1d4ed8] uppercase tracking-wide leading-snug">
             CONGREGAÇÃO: {unitName}
           </p>
           {normData.isMonthlyConsolidated && normData.weeklyDates && normData.weeklyDates.length > 0 && (
@@ -449,7 +564,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
               Semanas incluídas: <span className="text-slate-800 font-black">{normData.weeklyDates.join(' • ')}</span>
             </p>
           )}
-          <div className="flex flex-wrap gap-x-3 sm:gap-x-4 text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase leading-snug pt-0.5">
+          <div className="flex flex-wrap gap-x-4 text-[11px] font-bold text-slate-700 uppercase leading-snug pt-0.5">
             <span>
               CNPJ: <span className="font-black text-slate-900">{cnpj}</span>
             </span>
@@ -457,7 +572,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
               PR. PRESIDENTE: <span className="font-black text-slate-900">{president}</span>
             </span>
           </div>
-          <div className="flex flex-wrap gap-x-3 sm:gap-x-4 text-[10px] sm:text-[11px] font-bold text-slate-700 uppercase leading-snug">
+          <div className="flex flex-wrap gap-x-4 text-[11px] font-bold text-slate-700 uppercase leading-snug">
             <span>
               TESOUREIRO:{' '}
               <span className="font-black text-slate-900">{treasurerName}</span>
@@ -473,8 +588,34 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
         </div>
       </div>
 
+      {/* Resumo Rápido Mobile (Normal) */}
+      <div className="grid grid-cols-3 divide-x divide-slate-200 bg-white border-b border-slate-200 sm:hidden print:hidden">
+        <div className="px-2 py-2.5 text-center min-w-0">
+          <span className="block text-[9px] font-black uppercase text-slate-400">Entradas</span>
+          <span className="block text-xs font-black text-emerald-700 tabular-nums truncate mt-0.5">
+            {formatBRL(normData.totalRevenue || 0)}
+          </span>
+        </div>
+        <div className="px-2 py-2.5 text-center min-w-0">
+          <span className="block text-[9px] font-black uppercase text-slate-400">Saídas</span>
+          <span className="block text-xs font-black text-rose-600 tabular-nums truncate mt-0.5">
+            {formatBRL(totalSaidas)}
+          </span>
+        </div>
+        <div className="px-2 py-2.5 text-center min-w-0">
+          <span className="block text-[9px] font-black uppercase text-slate-400">Saldo Atual</span>
+          <span
+            className={`block text-xs font-black tabular-nums truncate mt-0.5 ${
+              (normData.currentBalance || 0) < 0 ? 'text-rose-700' : 'text-[#1d4ed8]'
+            }`}
+          >
+            {formatBRL(normData.currentBalance || 0)}
+          </span>
+        </div>
+      </div>
+
       {/* Corpo do Relatório Normal */}
-      <div className="px-3.5 py-4 sm:px-8 sm:py-6 space-y-5 sm:space-y-6 print:px-4 print:py-4 print:space-y-4">
+      <div className="px-4 py-4 sm:px-8 sm:py-6 space-y-5 sm:space-y-6 print:px-4 print:py-4 print:space-y-4">
         {/* ENTRADAS / RECEITAS */}
         <div>
           <div className="bg-[#1d4ed8] text-white px-3.5 py-1.5 rounded-lg mb-2.5">
@@ -590,7 +731,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
               RESUMO FINANCEIRO (BALANÇO)
             </h3>
           </div>
-          <div className="bg-slate-50 border border-slate-200 rounded-xl px-4 py-3 space-y-1.5 print:bg-transparent print:border-slate-300">
+          <div className="bg-slate-50 border border-slate-200 rounded-xl px-3.5 py-2.5 sm:px-4 sm:py-3 divide-y divide-slate-200/70 sm:divide-y-0 sm:space-y-1.5 print:bg-transparent print:border-slate-300">
             <DottedRow
               label="SALDO ANTERIOR"
               value={normData.previousBalance || 0}
@@ -635,7 +776,7 @@ export const PrintableReportView: React.FC<PrintableReportViewProps> = ({
           <p className="text-[9.5px] sm:text-[10px] font-black text-slate-500 uppercase tracking-widest text-center">
             Fechamento do Relatório Financeiro {isReportExemptFromDiscount(report as any) || report.noDiscount ? 'Mensal' : 'Semanal'} — Data: <span className="text-[#1d4ed8] font-black">{dateFormatted}</span>
           </p>
-          <div className="grid grid-cols-2 gap-4 sm:gap-10">
+          <div className="grid grid-cols-1 sm:grid-cols-2 print:grid-cols-2 gap-6 sm:gap-10">
             <div className="text-center">
               <div className="h-16 flex items-center justify-center">
                 {treasurerSig ? (

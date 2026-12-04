@@ -22,6 +22,10 @@ import {
   Eye,
   X,
   Sparkles,
+  Save,
+  Clock,
+  FolderOpen,
+  RotateCcw,
 } from 'lucide-react';
 import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import { saveReport, getSettings, getTransactions, getUsers, getReports } from '../services/storageService';
@@ -40,11 +44,22 @@ import {
   OfficialReportPDFData,
   getDefaultLogoDataUrl,
 } from '../services/reportPdfService';
+import {
+  ReportDraft,
+  getAutoDraftId,
+  getDraftById,
+  getDraftsForSession,
+  upsertReportDraft,
+  deleteReportDraft,
+  hasDraftMeaningfulData,
+  formatDraftTime,
+} from '../services/draftService';
 import { PrintableReportView } from './PrintableReportView';
 
 interface ReportFormProps {
   session: UserSession;
   initialData?: FinancialReport;
+  initialDraft?: ReportDraft;
   readOnly?: boolean;
   onFinished: () => void;
   onCancel: () => void;
@@ -60,6 +75,29 @@ const SPECIAL_EXPENSE_KEYS = [
   'OUTRAS DESPESAS MINISTERIAIS',
 ] as const;
 
+const MONTH_NAMES_PT = [
+  'Janeiro', 'Fevereiro', 'Março', 'Abril', 'Maio', 'Junho',
+  'Julho', 'Agosto', 'Setembro', 'Outubro', 'Novembro', 'Dezembro',
+];
+
+const getCurrentCompetence = (): string => {
+  const now = new Date();
+  return `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+};
+
+const getPreviousCompetence = (): string => {
+  const now = new Date();
+  const prev = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  return `${String(prev.getMonth() + 1).padStart(2, '0')}/${prev.getFullYear()}`;
+};
+
+const formatCompetenceShortLabel = (comp: string): string => {
+  const [mStr, yStr] = (comp || '').split('/');
+  const mIdx = Number(mStr) - 1;
+  const monthName = MONTH_NAMES_PT[mIdx] || mStr;
+  return `${monthName}/${yStr}`;
+};
+
 export const getCompetenceFromDate = (dateStr: string): string => {
   const parts = (dateStr || '').split('-');
   if (parts.length >= 2) {
@@ -71,10 +109,27 @@ export const getCompetenceFromDate = (dateStr: string): string => {
 export const ReportForm: React.FC<ReportFormProps> = ({
   session,
   initialData,
+  initialDraft,
   readOnly = false,
   onFinished,
   onCancel,
 }) => {
+  const unitNameForDraft = initialDraft?.institutionName || initialData?.institutionName || session.institution;
+  const autoDraftId = getAutoDraftId(session.id, unitNameForDraft, initialData?.id);
+
+  // Resolve initial draft (explicitly opened draft OR automatically recovered unsaved draft on new report)
+  const [resolvedInitialDraft] = useState<ReportDraft | null>(() => {
+    if (readOnly) return null;
+    if (initialDraft) return initialDraft;
+    if (!initialData) {
+      const autoSaved = getDraftById(autoDraftId);
+      if (autoSaved && hasDraftMeaningfulData(autoSaved)) {
+        return autoSaved;
+      }
+    }
+    return null;
+  });
+
   const extractInitialSpecialExpense = (targetCanonical: string): number => {
     if (!initialData?.otherExpenses) return 0;
     return initialData.otherExpenses
@@ -90,60 +145,107 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     });
   };
 
-  const [activeTab, setActiveTab] = useState<FormTab>(readOnly ? 'RESUMO' : 'RECEITAS');
-  const [date, setDate] = useState(initialData?.date || new Date().toISOString().split('T')[0]);
+  const currentComp = getCurrentCompetence();
+  const previousComp = getPreviousCompetence();
+  const currentYearNum = new Date().getFullYear();
+
+  const [activeDraftId, setActiveDraftId] = useState<string>(
+    resolvedInitialDraft?.id || autoDraftId
+  );
+  const [activeDraftKind, setActiveDraftKind] = useState<'AUTO' | 'MANUAL'>(
+    resolvedInitialDraft?.kind || 'AUTO'
+  );
+  const [restoredDraftNotice, setRestoredDraftNotice] = useState<string | null>(
+    resolvedInitialDraft
+      ? resolvedInitialDraft.kind === 'MANUAL'
+        ? `Rascunho aberto (${formatDraftTime(resolvedInitialDraft.updatedAt)})`
+        : `Rascunho recuperado automaticamente (${formatDraftTime(resolvedInitialDraft.updatedAt)})`
+      : null
+  );
+  const [draftFeedback, setDraftFeedback] = useState<string | null>(null);
+  const [lastDraftSavedAt, setLastDraftSavedAt] = useState<string | null>(
+    resolvedInitialDraft?.updatedAt || null
+  );
+  const [savedDrafts, setSavedDrafts] = useState<ReportDraft[]>(() =>
+    getDraftsForSession(session.id, session.institution, session.role === 'ADMIN')
+  );
+  const [showDraftsPanel, setShowDraftsPanel] = useState<boolean>(false);
+
+  const [activeTab, setActiveTab] = useState<FormTab>(
+    readOnly ? 'RESUMO' : resolvedInitialDraft?.activeTab || 'RECEITAS'
+  );
+  const [date, setDate] = useState(
+    resolvedInitialDraft?.date || initialData?.date || new Date().toISOString().split('T')[0]
+  );
   const [competence, setCompetence] = useState<string>(
-    initialData?.competence || (initialData?.date ? getCompetenceFromDate(initialData.date) : '10/2026')
+    resolvedInitialDraft?.competence ||
+      initialData?.competence ||
+      (initialData?.date ? getCompetenceFromDate(initialData.date) : currentComp)
   );
 
-  const [tithes, setTithes] = useState(initialData?.tithes || 0);
-  const [offers, setOffers] = useState(initialData?.offers || 0);
-  const [specialOffers, setSpecialOffers] = useState(initialData?.specialOffers || 0);
+  const [tithes, setTithes] = useState(resolvedInitialDraft?.tithes ?? initialData?.tithes ?? 0);
+  const [offers, setOffers] = useState(resolvedInitialDraft?.offers ?? initialData?.offers ?? 0);
+  const [specialOffers, setSpecialOffers] = useState(
+    resolvedInitialDraft?.specialOffers ?? initialData?.specialOffers ?? 0
+  );
   const [interestRevenue, setInterestRevenue] = useState(
-    initialData?.interestRevenue || initialData?.financialRevenue || 0
+    resolvedInitialDraft?.interestRevenue ??
+      initialData?.interestRevenue ??
+      initialData?.financialRevenue ??
+      0
   );
-  const [rentRevenue, setRentRevenue] = useState(initialData?.rentRevenue || 0);
+  const [rentRevenue, setRentRevenue] = useState(
+    resolvedInitialDraft?.rentRevenue ?? initialData?.rentRevenue ?? 0
+  );
   const [otherRevenues, setOtherRevenues] = useState<MiscItem[]>(
-    initialData?.otherRevenues || []
+    resolvedInitialDraft?.otherRevenues || initialData?.otherRevenues || []
   );
 
-  const [rent, setRent] = useState(initialData?.rent || 0);
-  const [water, setWater] = useState(initialData?.water || 0);
-  const [energy, setEnergy] = useState(initialData?.energy || 0);
-  const [internet, setInternet] = useState(initialData?.internet || 0);
-  const [cleaning, setCleaning] = useState(initialData?.cleaning || 0);
-  const [maintenance, setMaintenance] = useState(initialData?.maintenance || 0);
-  const [missions, setMissions] = useState(initialData?.missions || 0);
-  const [social, setSocial] = useState(initialData?.social || 0);
+  const [rent, setRent] = useState(resolvedInitialDraft?.rent ?? initialData?.rent ?? 0);
+  const [water, setWater] = useState(resolvedInitialDraft?.water ?? initialData?.water ?? 0);
+  const [energy, setEnergy] = useState(resolvedInitialDraft?.energy ?? initialData?.energy ?? 0);
+  const [internet, setInternet] = useState(resolvedInitialDraft?.internet ?? initialData?.internet ?? 0);
+  const [cleaning, setCleaning] = useState(resolvedInitialDraft?.cleaning ?? initialData?.cleaning ?? 0);
+  const [maintenance, setMaintenance] = useState(
+    resolvedInitialDraft?.maintenance ?? initialData?.maintenance ?? 0
+  );
+  const [missions, setMissions] = useState(resolvedInitialDraft?.missions ?? initialData?.missions ?? 0);
+  const [social, setSocial] = useState(resolvedInitialDraft?.social ?? initialData?.social ?? 0);
 
   // Standard consolidated model expense categories stored in otherExpenses JSONB
   const [aguaECopos, setAguaECopos] = useState<number>(() =>
-    extractInitialSpecialExpense('ÁGUA E COPOS')
+    resolvedInitialDraft ? resolvedInitialDraft.aguaECopos || 0 : extractInitialSpecialExpense('ÁGUA E COPOS')
   );
   const [santaCeia, setSantaCeia] = useState<number>(() =>
-    extractInitialSpecialExpense('SANTA CEIA')
+    resolvedInitialDraft ? resolvedInitialDraft.santaCeia || 0 : extractInitialSpecialExpense('SANTA CEIA')
   );
   const [gasolina, setGasolina] = useState<number>(() =>
-    extractInitialSpecialExpense('GASOLINA')
+    resolvedInitialDraft ? resolvedInitialDraft.gasolina || 0 : extractInitialSpecialExpense('GASOLINA')
   );
   const [materialSecretaria, setMaterialSecretaria] = useState<number>(() =>
-    extractInitialSpecialExpense('MATERIAL SECRETARIA/TESOURARIA')
+    resolvedInitialDraft
+      ? resolvedInitialDraft.materialSecretaria || 0
+      : extractInitialSpecialExpense('MATERIAL SECRETARIA/TESOURARIA')
   );
   const [outrasDespesasMinisteriais, setOutrasDespesasMinisteriais] = useState<number>(() =>
-    extractInitialSpecialExpense('OUTRAS DESPESAS MINISTERIAIS')
+    resolvedInitialDraft
+      ? resolvedInitialDraft.outrasDespesasMinisteriais || 0
+      : extractInitialSpecialExpense('OUTRAS DESPESAS MINISTERIAIS')
   );
 
   const [otherExpenses, setOtherExpenses] = useState<MiscItem[]>(() =>
-    extractInitialCustomOtherExpenses()
+    resolvedInitialDraft ? resolvedInitialDraft.otherExpenses || [] : extractInitialCustomOtherExpenses()
   );
 
   const [attachments, setAttachments] = useState<
     { name: string; type: string; data: string; driveId?: string; viewLink?: string }[]
-  >(initialData?.attachments || []);
+  >(resolvedInitialDraft?.attachments || initialData?.attachments || []);
   const [isSaving, setIsSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
   const [isCompressing, setIsCompressing] = useState(false);
-  const [previousBalance, setPreviousBalance] = useState(initialData?.previousBalance || 0);
+  const [previousBalance, setPreviousBalance] = useState(
+    resolvedInitialDraft?.previousBalance ?? initialData?.previousBalance ?? 0
+  );
   const cashBalance = initialData?.cashBalance || 0;
   const pixBalance = initialData?.pixBalance || 0;
   const [churchSettings, setChurchSettings] = useState<any>(null);
@@ -160,6 +262,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
   const [selectedPhotoPreview, setSelectedPhotoPreview] = useState<{ name: string; data: string; viewLink?: string } | null>(null);
   const [isDownloadingAll, setIsDownloadingAll] = useState(false);
   const [submittedReport, setSubmittedReport] = useState<FinancialReport | null>(null);
+
+  useEffect(() => {
+    const refreshDrafts = () => {
+      setSavedDrafts(getDraftsForSession(session.id, session.institution, session.role === 'ADMIN'));
+    };
+    window.addEventListener('drafts-updated', refreshDrafts);
+    return () => window.removeEventListener('drafts-updated', refreshDrafts);
+  }, [session.id, session.institution, session.role]);
 
   useEffect(() => {
     getSettings().then((s) => {
@@ -180,7 +290,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
           }
         })
         .catch(() => {});
-    } else {
+    } else if (!resolvedInitialDraft) {
       getReports(session.institution).then((reports) => {
         if (reports && reports.length > 0) {
           const sorted = [...reports].sort((a, b) => new Date(b.date || 0).getTime() - new Date(a.date || 0).getTime());
@@ -190,7 +300,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         }
       }).catch(() => {});
     }
-  }, [initialData, session.institution]);
+  }, [initialData, session.institution, resolvedInitialDraft]);
 
   useEffect(() => {
     if (date) {
@@ -489,6 +599,174 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     }
   };
 
+  const buildDraftPayload = (id: string, kind: 'AUTO' | 'MANUAL'): ReportDraft => ({
+    id,
+    kind,
+    institutionName: unitNameForDraft,
+    userId: initialData?.userId || session.id,
+    reporterName: initialData?.reporterName || session.name,
+    sourceReportId: initialData?.id,
+    activeTab,
+    date,
+    competence: competence || getCompetenceFromDate(date),
+    previousBalance,
+    tithes,
+    offers,
+    specialOffers,
+    interestRevenue,
+    rentRevenue,
+    otherRevenues,
+    rent,
+    water,
+    energy,
+    internet,
+    cleaning,
+    maintenance,
+    missions,
+    social,
+    aguaECopos,
+    santaCeia,
+    gasolina,
+    materialSecretaria,
+    outrasDespesasMinisteriais,
+    otherExpenses,
+    attachments,
+    totalRevenue,
+    totalExpenses,
+    currentBalance,
+    updatedAt: new Date().toISOString(),
+  });
+
+  // Auto-save safety draft whenever the user edits any field (so accidental exit never loses data)
+  useEffect(() => {
+    if (readOnly || submittedReport) return;
+    const timer = window.setTimeout(() => {
+      const payload = buildDraftPayload(activeDraftId, activeDraftKind);
+      if (hasDraftMeaningfulData(payload)) {
+        const ok = upsertReportDraft(payload);
+        if (ok) {
+          setLastDraftSavedAt(payload.updatedAt);
+        }
+      }
+    }, 500);
+    return () => window.clearTimeout(timer);
+  }, [
+    readOnly,
+    submittedReport,
+    activeDraftId,
+    activeDraftKind,
+    activeTab,
+    date,
+    competence,
+    previousBalance,
+    tithes,
+    offers,
+    specialOffers,
+    interestRevenue,
+    rentRevenue,
+    otherRevenues,
+    rent,
+    water,
+    energy,
+    internet,
+    cleaning,
+    maintenance,
+    missions,
+    social,
+    aguaECopos,
+    santaCeia,
+    gasolina,
+    materialSecretaria,
+    outrasDespesasMinisteriais,
+    otherExpenses,
+    attachments,
+  ]);
+
+  const handleSaveManualDraft = () => {
+    if (readOnly) return;
+    const manualId =
+      activeDraftKind === 'MANUAL' ? activeDraftId : `draft:${crypto.randomUUID()}`;
+    const payload = buildDraftPayload(manualId, 'MANUAL');
+    const ok = upsertReportDraft(payload);
+    if (ok) {
+      if (activeDraftId !== manualId && activeDraftId.startsWith('auto:')) {
+        deleteReportDraft(activeDraftId);
+      }
+      setActiveDraftId(manualId);
+      setActiveDraftKind('MANUAL');
+      setLastDraftSavedAt(payload.updatedAt);
+      setRestoredDraftNotice(null);
+      setDraftFeedback('Rascunho salvo! Se você sair, poderá continuar depois sem perder nada.');
+      window.setTimeout(() => setDraftFeedback(null), 4000);
+    }
+  };
+
+  const handleApplyDraft = (draft: ReportDraft) => {
+    setActiveDraftId(draft.id);
+    setActiveDraftKind(draft.kind);
+    setActiveTab(draft.activeTab || 'RECEITAS');
+    setDate(draft.date || new Date().toISOString().split('T')[0]);
+    setCompetence(draft.competence || currentComp);
+    setPreviousBalance(draft.previousBalance || 0);
+    setTithes(draft.tithes || 0);
+    setOffers(draft.offers || 0);
+    setSpecialOffers(draft.specialOffers || 0);
+    setInterestRevenue(draft.interestRevenue || 0);
+    setRentRevenue(draft.rentRevenue || 0);
+    setOtherRevenues(draft.otherRevenues || []);
+    setRent(draft.rent || 0);
+    setWater(draft.water || 0);
+    setEnergy(draft.energy || 0);
+    setInternet(draft.internet || 0);
+    setCleaning(draft.cleaning || 0);
+    setMaintenance(draft.maintenance || 0);
+    setMissions(draft.missions || 0);
+    setSocial(draft.social || 0);
+    setAguaECopos(draft.aguaECopos || 0);
+    setSantaCeia(draft.santaCeia || 0);
+    setGasolina(draft.gasolina || 0);
+    setMaterialSecretaria(draft.materialSecretaria || 0);
+    setOutrasDespesasMinisteriais(draft.outrasDespesasMinisteriais || 0);
+    setOtherExpenses(draft.otherExpenses || []);
+    setAttachments(draft.attachments || []);
+    setLastDraftSavedAt(draft.updatedAt);
+    setRestoredDraftNotice(`Rascunho carregado (${formatDraftTime(draft.updatedAt)})`);
+    setShowDraftsPanel(false);
+  };
+
+  const handleDiscardCurrentDraft = () => {
+    deleteReportDraft(activeDraftId);
+    deleteReportDraft(autoDraftId);
+    setActiveDraftId(autoDraftId);
+    setActiveDraftKind('AUTO');
+    setRestoredDraftNotice(null);
+    setLastDraftSavedAt(null);
+    setDate(new Date().toISOString().split('T')[0]);
+    setCompetence(currentComp);
+    setTithes(0);
+    setOffers(0);
+    setSpecialOffers(0);
+    setInterestRevenue(0);
+    setRentRevenue(0);
+    setOtherRevenues([]);
+    setRent(0);
+    setWater(0);
+    setEnergy(0);
+    setInternet(0);
+    setCleaning(0);
+    setMaintenance(0);
+    setMissions(0);
+    setSocial(0);
+    setAguaECopos(0);
+    setSantaCeia(0);
+    setGasolina(0);
+    setMaterialSecretaria(0);
+    setOutrasDespesasMinisteriais(0);
+    setOtherExpenses([]);
+    setAttachments([]);
+    setActiveTab('RECEITAS');
+  };
+
   const handleSubmit = async () => {
     if (readOnly && session.role !== 'ADMIN') {
       onFinished();
@@ -539,6 +817,12 @@ export const ReportForm: React.FC<ReportFormProps> = ({
     };
     try {
       await saveReport(report);
+      // Clear draft once report is officially submitted
+      deleteReportDraft(activeDraftId);
+      deleteReportDraft(autoDraftId);
+      setRestoredDraftNotice(null);
+      setLastDraftSavedAt(null);
+
       sendReportEmailToAdmin(report).catch((e) =>
         console.warn('Aviso no envio de e-mail:', e)
       );
@@ -614,10 +898,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         </div>
 
         {/* Exibição da Folha Oficial Formatada na Tela */}
-        <div className="bg-white p-4 sm:p-6 rounded-3xl border border-slate-200 shadow-sm print:hidden">
-          <div className="flex items-center justify-between border-b border-slate-100 pb-3 mb-4">
+        <div className="bg-white p-2.5 sm:p-6 rounded-2xl sm:rounded-3xl border border-slate-200 shadow-sm print:hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-3 mb-3 sm:mb-4 px-1">
             <span className="text-xs font-black text-slate-800 uppercase flex items-center gap-2">
-              <FileText size={16} className="text-emerald-600" /> Folha Oficial do Relatório Financeiro Enviado
+              <FileText size={16} className="text-emerald-600 shrink-0" /> Folha Oficial do Relatório Enviado
             </span>
             <div className="flex items-center gap-2">
               <button
@@ -626,7 +910,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   setSubmittedReport(null);
                   setActiveTab('RECEITAS');
                 }}
-                className="text-[10px] font-black uppercase text-[#1d4ed8] hover:underline"
+                className="text-xs font-black uppercase text-[#1d4ed8] hover:underline"
               >
                 + Enviar Outro Relatório
               </button>
@@ -646,104 +930,262 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         <PrintableReportView report={getReportPDFData()} settings={churchSettings} forceMode="NORMAL" />
       </div>
 
-      {/* Header */}
-      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3.5 sm:gap-6 px-0 sm:px-4 print:hidden">
-        <div className="flex items-start sm:items-center gap-3">
+      {/* Header — Mobile-First Clean Layout */}
+      <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 sm:gap-5 print:hidden">
+        <div className="flex items-center gap-3 min-w-0">
           <button
             type="button"
             onClick={onCancel}
-            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 px-3 sm:px-4 py-2.5 bg-white text-slate-700 border border-slate-200 rounded-2xl shadow-xs hover:text-[#1d4ed8] hover:border-blue-200 transition-all active-scale text-[10px] font-black uppercase tracking-widest shrink-0"
+            className="min-w-[44px] min-h-[44px] flex items-center justify-center gap-2 px-3 sm:px-4 py-2 bg-white text-slate-700 border border-slate-200 rounded-xl shadow-xs hover:text-[#1d4ed8] hover:border-blue-200 transition-all active-scale text-xs font-bold shrink-0"
             title="Voltar"
           >
-            <ArrowLeft size={17} /> <span className="hidden sm:inline">Voltar</span>
+            <ArrowLeft size={18} /> <span className="hidden sm:inline">Voltar</span>
           </button>
-          <div className="min-w-0">
-            <div className="flex items-center gap-1.5 sm:gap-2 flex-wrap">
-              <h2 className="text-base sm:text-xl font-black text-slate-900 uppercase tracking-tight leading-snug">
-                {readOnly
-                  ? 'Visualização do Relatório'
-                  : initialData
-                  ? 'Ajustar Relatório'
-                  : 'Novo Relatório Semanal'}
-              </h2>
-              <span className="px-2.5 py-0.5 bg-blue-100 text-[#1d4ed8] border border-blue-200 rounded-full text-[9px] font-black uppercase tracking-wider">
-                Semanal
-              </span>
+          <div className="min-w-0 flex-1">
+            <h2 className="text-base sm:text-xl font-black text-slate-900 tracking-tight leading-tight truncate">
+              {readOnly
+                ? 'Visualizar Relatório'
+                : initialData
+                ? 'Editar Relatório'
+                : 'Novo Relatório'}
+            </h2>
+            <p className="text-xs font-medium text-slate-500 mt-0.5 truncate">
+              <span className="text-[#1d4ed8] font-bold">{dateInput}</span>
+              <span aria-hidden="true"> · </span>
+              <span>Comp. {competence || getCompetenceFromDate(date)}</span>
               {noDiscount && (
-                <span className="px-2.5 py-0.5 bg-amber-50 text-amber-700 border border-amber-200 rounded-full text-[9px] font-black uppercase tracking-wider">
-                  Sem 20%
-                </span>
+                <>
+                  <span aria-hidden="true"> · </span>
+                  <span className="text-amber-700 font-semibold">Sem 20%</span>
+                </>
               )}
-            </div>
-            <p className="text-[10px] font-bold text-slate-500 uppercase tracking-wide mt-1">
-              Data: <span className="text-[#1d4ed8] font-black">{dateInput}</span> • Comp.: {competence || getCompetenceFromDate(date)}
             </p>
           </div>
         </div>
-        <div className="grid grid-cols-2 sm:flex items-center gap-2">
-          <button
-            type="button"
-            onClick={handlePrintReport}
-            className="min-h-[44px] bg-slate-900 text-white px-4 py-2.5 rounded-2xl flex items-center justify-center gap-2 hover:bg-slate-800 transition-all active-scale shadow-sm"
-          >
-            <Printer size={16} />
-            <span className="text-[10px] font-black uppercase tracking-wider">Imprimir</span>
-          </button>
+
+        <div className="flex items-center gap-2 flex-wrap">
+          {!readOnly && (
+            <>
+              <button
+                type="button"
+                onClick={handleSaveManualDraft}
+                className="flex-1 sm:flex-none min-h-[44px] bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 px-3.5 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all active-scale text-xs font-bold whitespace-nowrap"
+              >
+                <Save size={15} />
+                <span>Salvar Rascunho</span>
+              </button>
+              {savedDrafts.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setShowDraftsPanel((v) => !v)}
+                  className="min-h-[44px] bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 px-3.5 py-2 rounded-xl flex items-center justify-center gap-1.5 transition-all active-scale text-xs font-bold whitespace-nowrap"
+                >
+                  <FolderOpen size={15} className="text-[#1d4ed8]" />
+                  <span>Rascunhos ({savedDrafts.length})</span>
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             onClick={generatePDF}
-            className="min-h-[44px] bg-blue-50 text-[#1d4ed8] px-4 py-2.5 rounded-2xl border border-blue-100 flex items-center justify-center gap-2 hover:bg-[#1d4ed8] hover:text-white transition-all active-scale shadow-sm"
+            className="min-h-[44px] bg-blue-50 text-[#1d4ed8] px-3.5 py-2 rounded-xl border border-blue-200/80 flex items-center justify-center gap-1.5 hover:bg-[#1d4ed8] hover:text-white transition-all active-scale text-xs font-bold whitespace-nowrap"
           >
-            <Download size={16} />
-            <span className="text-[10px] font-black uppercase tracking-wider">PDF</span>
+            <Download size={15} />
+            <span>PDF</span>
+          </button>
+          <button
+            type="button"
+            onClick={handlePrintReport}
+            className="hidden sm:flex min-h-[44px] bg-slate-900 text-white px-3.5 py-2 rounded-xl items-center justify-center gap-1.5 hover:bg-slate-800 transition-all active-scale text-xs font-bold whitespace-nowrap"
+          >
+            <Printer size={15} />
+            <span>Imprimir</span>
           </button>
           {initialData?.locked && (
-            <div className="col-span-2 sm:col-span-1 min-h-[40px] bg-blue-50 text-[#1d4ed8] px-4 py-2 rounded-2xl border border-blue-100 flex items-center justify-center gap-2">
+            <div className="min-h-[40px] bg-blue-50 text-[#1d4ed8] px-3 py-2 rounded-xl border border-blue-100 flex items-center justify-center gap-1.5 text-xs font-bold">
               <Lock size={14} />
-              <span className="text-[9px] font-black uppercase tracking-widest">
-                Apenas Leitura
-              </span>
+              <span>Apenas Leitura</span>
             </div>
           )}
         </div>
       </div>
 
-      {/* Tabs */}
-      <div className="grid grid-cols-4 bg-white p-1.5 sm:p-2 rounded-2xl sm:rounded-[1.5rem] shadow-soft border border-slate-100 print:hidden gap-1 sm:gap-1.5">
-        {(['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'] as FormTab[]).map((tab) => (
-          <button
-            key={tab}
-            type="button"
-            onClick={() => setActiveTab(tab)}
-            className={`min-h-[44px] py-2.5 sm:py-3.5 px-1 sm:px-4 rounded-xl sm:rounded-2xl text-[9.5px] sm:text-[10px] font-black uppercase tracking-wider transition-all truncate ${
-              activeTab === tab
-                ? 'bg-[#1d4ed8] text-white shadow-md shadow-blue-100'
-                : 'text-slate-500 hover:bg-blue-50/50 hover:text-[#1d4ed8]'
+      {/* Draft Auto-Save & Recovery Banner */}
+      {!readOnly && (restoredDraftNotice || draftFeedback || lastDraftSavedAt) && (
+        <div className="print:hidden space-y-2">
+          {draftFeedback && (
+            <div className="px-4 py-3 bg-emerald-50 border border-emerald-200 text-emerald-900 rounded-2xl flex items-center gap-2.5 text-xs font-semibold">
+              <CheckCircle size={16} className="text-emerald-600 shrink-0" />
+              <span>{draftFeedback}</span>
+            </div>
+          )}
+
+          {restoredDraftNotice && (
+            <div className="px-4 py-3 bg-amber-50 border border-amber-200 text-amber-950 rounded-2xl flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
+              <div className="flex items-center gap-2 text-xs font-semibold">
+                <Clock size={16} className="text-amber-700 shrink-0" />
+                <span>{restoredDraftNotice}</span>
+              </div>
+              <button
+                type="button"
+                onClick={handleDiscardCurrentDraft}
+                className="min-h-[38px] px-3 py-1.5 bg-white hover:bg-rose-50 text-rose-700 border border-amber-200 hover:border-rose-200 rounded-xl text-xs font-bold inline-flex items-center justify-center gap-1.5 self-start sm:self-auto"
+              >
+                <RotateCcw size={13} /> Começar do zero
+              </button>
+            </div>
+          )}
+
+          {!restoredDraftNotice && !draftFeedback && lastDraftSavedAt && (
+            <div className="px-1 flex items-center justify-between text-[11px] text-slate-500 font-medium">
+              <span className="inline-flex items-center gap-1.5">
+                <Clock size={12} className="text-slate-400" />
+                Rascunho salvo automaticamente ({formatDraftTime(lastDraftSavedAt)})
+              </span>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Drawer / Lista de Rascunhos Salvos */}
+      {!readOnly && showDraftsPanel && savedDrafts.length > 0 && (
+        <div className="bg-white rounded-2xl border border-slate-200 p-4 space-y-3 print:hidden">
+          <div className="flex items-center justify-between gap-2 pb-2 border-b border-slate-100">
+            <h3 className="text-sm font-bold text-slate-900 flex items-center gap-2">
+              <FolderOpen size={16} className="text-[#1d4ed8]" />
+              Rascunhos Salvos ({savedDrafts.length})
+            </h3>
+            <button
+              type="button"
+              onClick={() => setShowDraftsPanel(false)}
+              className="min-w-[36px] min-h-[36px] flex items-center justify-center rounded-xl text-slate-500 hover:bg-slate-100"
+              aria-label="Fechar rascunhos"
+            >
+              <X size={16} />
+            </button>
+          </div>
+          <div className="space-y-2.5">
+            {savedDrafts.map((d) => {
+              const isCurrent = d.id === activeDraftId;
+              return (
+                <div
+                  key={d.id}
+                  className={`p-3 rounded-xl border flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 ${
+                    isCurrent ? 'bg-blue-50/60 border-blue-200' : 'bg-slate-50 border-slate-200/80'
+                  }`}
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">
+                      {d.institutionName} · Comp. {d.competence}
+                      {isCurrent && <span className="text-[#1d4ed8] ml-1.5">(Aberto agora)</span>}
+                    </p>
+                    <p className="text-[11px] text-slate-500 font-medium mt-0.5 tabular-nums">
+                      Data {formatDateBR(d.date)} · Entradas {formatBRL(d.totalRevenue)} · Salvo {formatDraftTime(d.updatedAt)}
+                    </p>
+                  </div>
+                  <div className="flex items-center gap-2 shrink-0">
+                    {!isCurrent && (
+                      <button
+                        type="button"
+                        onClick={() => handleApplyDraft(d)}
+                        className="min-h-[40px] px-3.5 py-1.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-xs font-bold"
+                      >
+                        Continuar
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        deleteReportDraft(d.id);
+                        if (d.id === activeDraftId) {
+                          setActiveDraftId(autoDraftId);
+                          setActiveDraftKind('AUTO');
+                          setRestoredDraftNotice(null);
+                        }
+                      }}
+                      className="min-w-[40px] min-h-[40px] flex items-center justify-center bg-white text-rose-600 border border-slate-200 hover:bg-rose-50 rounded-xl"
+                      title="Excluir rascunho"
+                    >
+                      <Trash2 size={15} />
+                    </button>
+                  </div>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
+      {/* Faixa de Totais em Tempo Real (facilita conferência no celular) */}
+      <div className="grid grid-cols-3 gap-2 sm:gap-3 print:hidden">
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-2.5 sm:px-4 sm:py-3">
+          <span className="text-[11px] font-semibold text-slate-500 block">Entradas</span>
+          <span className="text-xs sm:text-base font-black text-[#1d4ed8] font-mono tabular-nums block truncate mt-0.5">
+            {formatBRL(totalRevenue)}
+          </span>
+        </div>
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-2.5 sm:px-4 sm:py-3">
+          <span className="text-[11px] font-semibold text-slate-500 block">Saídas</span>
+          <span className="text-xs sm:text-base font-black text-rose-700 font-mono tabular-nums block truncate mt-0.5">
+            {formatBRL(totalExpenses)}
+          </span>
+        </div>
+        <div className="bg-white rounded-xl sm:rounded-2xl border border-slate-200/90 px-3 py-2.5 sm:px-4 sm:py-3">
+          <span className="text-[11px] font-semibold text-slate-500 block">Saldo Atual</span>
+          <span
+            className={`text-xs sm:text-base font-black font-mono tabular-nums block truncate mt-0.5 ${
+              currentBalance < 0 ? 'text-rose-700' : 'text-emerald-700'
             }`}
           >
-            {tab}
+            {formatBRL(currentBalance)}
+          </span>
+        </div>
+      </div>
+
+      {/* Tabs */}
+      <div className="grid grid-cols-4 bg-slate-100 p-1 rounded-2xl border border-slate-200/80 print:hidden gap-1">
+        {(
+          [
+            { id: 'RECEITAS', label: 'Receitas' },
+            { id: 'DESPESAS', label: 'Despesas' },
+            { id: 'ANEXOS', label: attachments.length > 0 ? `Fotos (${attachments.length})` : 'Fotos' },
+            { id: 'RESUMO', label: 'Resumo' },
+          ] as { id: FormTab; label: string }[]
+        ).map((tab) => (
+          <button
+            key={tab.id}
+            type="button"
+            onClick={() => setActiveTab(tab.id)}
+            className={`min-h-[44px] py-2 px-1.5 sm:px-4 rounded-xl text-xs font-bold transition-all whitespace-nowrap truncate ${
+              activeTab === tab.id
+                ? 'bg-[#1d4ed8] text-white shadow-sm'
+                : 'text-slate-600 hover:bg-white/70 hover:text-slate-900'
+            }`}
+          >
+            {tab.label}
           </button>
         ))}
       </div>
 
       {/* Content */}
-      <div className="bg-white rounded-2xl sm:rounded-[3rem] border border-slate-100 p-4 sm:p-8 md:p-12 shadow-xl shadow-slate-100/50 min-h-[420px] relative overflow-hidden print:hidden">
+      <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/90 p-3.5 sm:p-8 shadow-sm min-h-[400px] relative overflow-hidden print:hidden">
         {saveError && (
-          <div className="mb-5 p-4 bg-rose-50 border border-rose-100 rounded-2xl flex items-center gap-3 text-rose-600 animate-in shake duration-300">
+          <div className="mb-5 p-4 bg-rose-50 border border-rose-200 rounded-2xl flex items-center gap-3 text-rose-700 animate-in shake duration-300">
             <AlertCircle size={20} className="shrink-0" />
-            <p className="text-[11px] font-black uppercase">{saveError}</p>
+            <p className="text-xs font-bold">{saveError}</p>
           </div>
         )}
 
         {activeTab === 'RECEITAS' && (
-          <div className="space-y-6 sm:space-y-10 animate-in slide-in-from-right-8 duration-300 relative z-10">
-            <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+          <div className="space-y-5 sm:space-y-8 animate-in fade-in duration-200 relative z-10">
+            <div className="grid grid-cols-1 lg:grid-cols-3 gap-3.5 sm:gap-4">
               {/* Card 1: Data do Relatório */}
-              <div className="bg-blue-50/50 p-4 rounded-3xl border border-blue-100/80 flex flex-col justify-between">
+              <div className="bg-slate-50/90 p-3.5 sm:p-4 rounded-2xl border border-slate-200/80 flex flex-col justify-between">
                 <div>
-                  <div className="flex items-center justify-between mb-2">
-                    <label className="text-[10px] font-black text-[#1d4ed8] uppercase tracking-wider flex items-center gap-1.5">
-                      <Calendar size={14} /> Data do Relatório Semanal
+                  <div className="flex items-center justify-between gap-2 mb-2">
+                    <label className="text-xs font-bold text-slate-800 flex items-center gap-1.5">
+                      <Calendar size={14} className="text-[#1d4ed8]" /> Data do Relatório
                     </label>
                     {!readOnly && (
                       <div className="flex items-center gap-1.5">
@@ -753,7 +1195,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             const today = new Date().toISOString().split('T')[0];
                             setDate(today);
                           }}
-                          className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
+                          className="min-h-[32px] text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all"
                         >
                           Hoje
                         </button>
@@ -766,14 +1208,14 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             const sun = d.toISOString().split('T')[0];
                             setDate(sun);
                           }}
-                          className="text-[9px] font-black uppercase px-2 py-0.5 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all shadow-2xs"
+                          className="min-h-[32px] text-[11px] font-bold px-2.5 py-1 rounded-lg bg-white text-slate-700 border border-slate-200 hover:text-[#1d4ed8] hover:border-blue-300 transition-all"
                         >
                           Domingo
                         </button>
                       </div>
                     )}
                   </div>
-                  <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2">
+                  <div className="flex items-center gap-2">
                     <input
                       type="date"
                       disabled={readOnly}
@@ -781,31 +1223,29 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                       onChange={(e) => {
                         if (e.target.value) setDate(e.target.value);
                       }}
-                      className="w-full sm:w-auto min-h-[46px] px-3 py-2.5 bg-white rounded-2xl border border-slate-200 font-bold text-xs text-slate-800 outline-none focus:border-[#1d4ed8] cursor-pointer"
+                      className="w-full min-h-[48px] px-3.5 py-2.5 bg-white rounded-xl border border-slate-200 font-bold text-base sm:text-sm text-slate-900 outline-none focus:border-[#1d4ed8] cursor-pointer"
                     />
-                    <div className="relative flex-1">
-                      <input
-                        type="text"
-                        disabled={readOnly}
-                        value={dateInput}
-                        onChange={(e) => handleDateInputChange(e.target.value)}
-                        placeholder="DD/MM/AAAA"
-                        className="w-full min-h-[46px] px-4 py-2.5 bg-white rounded-2xl border border-slate-200 font-black text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none tracking-wide text-center"
-                      />
-                    </div>
+                    <input
+                      type="text"
+                      disabled={readOnly}
+                      value={dateInput}
+                      onChange={(e) => handleDateInputChange(e.target.value)}
+                      placeholder="DD/MM/AAAA"
+                      className="hidden sm:block w-32 min-h-[48px] px-3 py-2.5 bg-white rounded-xl border border-slate-200 font-bold text-sm text-[#0f172a] focus:border-[#1d4ed8] outline-none text-center"
+                    />
                   </div>
                 </div>
-                <p className="text-[8.5px] text-slate-500 font-semibold mt-2">
-                  Informe o dia do culto ou domingo deste fechamento semanal.
+                <p className="text-[11px] text-slate-500 mt-2">
+                  Dia do culto ou domingo deste fechamento semanal.
                 </p>
               </div>
 
-              {/* Card 2: Mês de Competência (Manual - Escolha do Usuário) */}
+              {/* Card 2: Mês de Competência (Padrão: Mês Atual, editável) */}
               <div className="bg-indigo-50/70 p-4 rounded-3xl border border-indigo-200/80 flex flex-col justify-between">
                 <div>
                   <div className="flex items-center justify-between mb-2">
                     <label className="text-[10px] font-black text-indigo-900 uppercase tracking-wider flex items-center gap-1.5">
-                      <Sparkles size={14} className="text-indigo-600" /> Mês de Competência (Manual)
+                      <Sparkles size={14} className="text-indigo-600" /> Mês de Competência
                     </label>
                     <span className="text-[9px] font-black text-indigo-800 bg-white px-2 py-0.5 rounded-lg border border-indigo-200 uppercase">
                       {competence}
@@ -814,13 +1254,13 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                   <div className="grid grid-cols-2 gap-2">
                     <select
                       disabled={readOnly}
-                      value={competence.split('/')[0] || '10'}
+                      value={competence.split('/')[0] || currentComp.split('/')[0]}
                       onChange={(e) => {
                         const m = e.target.value;
-                        const y = competence.split('/')[1] || String(new Date().getFullYear());
+                        const y = competence.split('/')[1] || String(currentYearNum);
                         setCompetence(`${m}/${y}`);
                       }}
-                      className="bg-white border border-indigo-200 rounded-2xl p-2.5 text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
+                      className="min-h-[48px] bg-white border border-indigo-200 rounded-xl px-3 py-2.5 text-base sm:text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
                     >
                       <option value="01">01 - Janeiro</option>
                       <option value="02">02 - Fevereiro</option>
@@ -837,48 +1277,59 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     </select>
                     <select
                       disabled={readOnly}
-                      value={competence.split('/')[1] || String(new Date().getFullYear())}
+                      value={competence.split('/')[1] || String(currentYearNum)}
                       onChange={(e) => {
                         const y = e.target.value;
-                        const m = competence.split('/')[0] || '10';
+                        const m = competence.split('/')[0] || currentComp.split('/')[0];
                         setCompetence(`${m}/${y}`);
                       }}
-                      className="bg-white border border-indigo-200 rounded-2xl p-2.5 text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
+                      className="min-h-[48px] bg-white border border-indigo-200 rounded-xl px-3 py-2.5 text-base sm:text-xs font-black text-slate-900 focus:outline-hidden focus:border-indigo-600"
                     >
-                      <option value="2025">2025</option>
-                      <option value="2026">2026</option>
-                      <option value="2027">2027</option>
+                      {Array.from(
+                        new Set([
+                          String(currentYearNum - 1),
+                          String(currentYearNum),
+                          String(currentYearNum + 1),
+                          competence.split('/')[1] || String(currentYearNum),
+                        ])
+                      )
+                        .sort()
+                        .map((yr) => (
+                          <option key={yr} value={yr}>
+                            {yr}
+                          </option>
+                        ))}
                     </select>
                   </div>
                   {!readOnly && (
                     <div className="flex items-center gap-1.5 mt-2 flex-wrap">
                       <button
                         type="button"
-                        onClick={() => setCompetence('10/2026')}
+                        onClick={() => setCompetence(currentComp)}
                         className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-lg border transition-all ${
-                          competence === '10/2026'
+                          competence === currentComp
                             ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
                             : 'bg-white text-slate-700 border-indigo-200 hover:border-indigo-400'
                         }`}
                       >
-                        Outubro/2026 (Semana Passada)
+                        {formatCompetenceShortLabel(currentComp)} (Mês Atual)
                       </button>
                       <button
                         type="button"
-                        onClick={() => setCompetence('11/2026')}
+                        onClick={() => setCompetence(previousComp)}
                         className={`text-[8px] font-black uppercase px-2 py-0.5 rounded-lg border transition-all ${
-                          competence === '11/2026'
+                          competence === previousComp
                             ? 'bg-indigo-600 text-white border-indigo-700 shadow-2xs'
                             : 'bg-white text-slate-700 border-indigo-200 hover:border-indigo-400'
                         }`}
                       >
-                        Novembro/2026
+                        {formatCompetenceShortLabel(previousComp)} (Anterior)
                       </button>
                     </div>
                   )}
                 </div>
                 <p className="text-[8.5px] text-indigo-700 font-bold mt-2">
-                  Você determina a competência livremente, independente da data em que está preenchendo.
+                  Preenchido automaticamente com o mês atual, mas você pode alterar livremente.
                 </p>
               </div>
 
@@ -895,7 +1346,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                     disabled={readOnly}
                     value={previousBalance || ''}
                     onChange={(e) => setPreviousBalance(Number(e.target.value))}
-                    className="w-full min-h-[48px] p-3 bg-white rounded-2xl font-black text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all"
+                    className="w-full min-h-[48px] p-3 bg-white rounded-xl font-black text-base sm:text-sm outline-none border border-emerald-200 text-emerald-950 focus:border-emerald-500 transition-all tabular-nums"
                     placeholder="0,00"
                   />
                 </div>
@@ -933,7 +1384,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         disabled={readOnly}
                         value={item.val || ''}
                         onChange={(e) => item.set(Number(e.target.value))}
-                        className="w-full min-h-[48px] p-3.5 sm:p-4 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                        className="w-full min-h-[48px] p-3.5 sm:p-4 bg-slate-50 rounded-2xl font-black text-base sm:text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all tabular-nums"
                         placeholder="0,00"
                       />
                     </div>
@@ -1002,7 +1453,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               )
                             )
                           }
-                          className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
+                          className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-base sm:text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
                           placeholder="Nome da Categoria (ex: REPASSE SEDE)"
                         />
                         <div className="flex items-center gap-2">
@@ -1019,7 +1470,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                                 )
                               )
                             }
-                            className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200"
+                            className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-base sm:text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 tabular-nums"
                             placeholder="0,00"
                           />
                           {!readOnly && (
@@ -1103,7 +1554,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                         disabled={readOnly}
                         value={item.val || ''}
                         onChange={(e) => item.set(Number(e.target.value))}
-                        className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all"
+                        className="w-full min-h-[48px] p-3.5 bg-slate-50 rounded-2xl font-black text-base sm:text-sm outline-none border-2 border-transparent focus:bg-white focus:border-blue-200 transition-all tabular-nums"
                         placeholder="0,00"
                       />
                     </div>
@@ -1156,7 +1607,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                             )
                           )
                         }
-                        className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
+                        className="w-full sm:flex-1 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-base sm:text-xs font-bold outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 uppercase"
                         placeholder="Nome da Despesa"
                       />
                       <div className="flex items-center gap-2">
@@ -1173,7 +1624,7 @@ export const ReportForm: React.FC<ReportFormProps> = ({
                               )
                             )
                           }
-                          className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200"
+                          className="flex-1 sm:w-32 min-h-[46px] p-3.5 bg-white sm:bg-slate-50 rounded-xl text-base sm:text-xs font-black outline-none focus:bg-white border border-slate-200 sm:border-transparent focus:border-blue-200 tabular-nums"
                           placeholder="0,00"
                         />
                         {!readOnly && (
@@ -1383,35 +1834,35 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         )}
 
         {activeTab === 'RESUMO' && (
-          <div className="space-y-6 animate-in slide-in-from-right-8 duration-500 relative z-10">
-            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4 pb-4 border-b border-slate-100 print:hidden">
-              <div className="flex items-center gap-3">
-                <div className="w-8 h-8 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8]">
-                  <FileText size={16} />
+          <div className="space-y-5 animate-in fade-in duration-200 relative z-10">
+            <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-4 border-b border-slate-100 print:hidden">
+              <div className="flex items-center gap-2.5 min-w-0">
+                <div className="w-9 h-9 bg-blue-50 rounded-xl flex items-center justify-center text-[#1d4ed8] shrink-0">
+                  <FileText size={17} />
                 </div>
-                <div>
-                  <h4 className="text-[10px] font-black uppercase text-slate-900 tracking-widest">
-                    Relatório Financeiro da Congregação
+                <div className="min-w-0">
+                  <h4 className="text-sm font-black text-slate-900 truncate">
+                    Conferência do Relatório
                   </h4>
-                  <p className="text-[8px] font-bold text-slate-400 uppercase tracking-wider">
-                    Conferência Matemática e Visualização Oficial da Unidade
+                  <p className="text-xs text-slate-500 truncate">
+                    Confira os valores antes de salvar e enviar.
                   </p>
                 </div>
               </div>
-              <div className="flex items-center gap-3">
+              <div className="grid grid-cols-2 sm:flex items-center gap-2 w-full sm:w-auto">
                 <button
                   type="button"
                   onClick={handlePrintReport}
-                  className="px-5 py-3 bg-slate-900 hover:bg-slate-800 text-white rounded-2xl text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-2 shadow-md transition-all active-scale"
+                  className="min-h-[44px] px-4 py-2.5 bg-slate-900 hover:bg-slate-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all active-scale whitespace-nowrap"
                 >
-                  <Printer size={14} /> Imprimir Relatório
+                  <Printer size={15} /> Imprimir
                 </button>
                 <button
                   type="button"
                   onClick={generatePDF}
-                  className="px-5 py-3 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-2xl text-[9px] font-black uppercase tracking-widest flex items-center justify-center gap-2 shadow-md transition-all active-scale"
+                  className="min-h-[44px] px-4 py-2.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-xl text-xs font-bold flex items-center justify-center gap-1.5 transition-all active-scale whitespace-nowrap"
                 >
-                  <Download size={14} /> Baixar Relatório em PDF
+                  <Download size={15} /> Baixar PDF
                 </button>
               </div>
             </div>
@@ -1465,20 +1916,32 @@ export const ReportForm: React.FC<ReportFormProps> = ({
         </div>
       )}
 
-      <div className="flex gap-2.5 sm:gap-4 px-0 print:hidden">
-        {activeTab !== 'RECEITAS' && (
-          <button
-            type="button"
-            onClick={() => {
-              const tabs: FormTab[] = ['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'];
-              const idx = tabs.indexOf(activeTab);
-              setActiveTab(tabs[Math.max(0, idx - 1)]);
-            }}
-            className="min-h-[52px] px-5 sm:px-7 py-3.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-wider flex items-center justify-center gap-2 active-scale shadow-sm transition-all shrink-0"
-          >
-            <ArrowLeft size={16} /> Anterior
-          </button>
-        )}
+      <div className="flex flex-col sm:flex-row gap-2.5 sm:gap-3 px-0 print:hidden">
+        <div className="flex gap-2.5">
+          {activeTab !== 'RECEITAS' && (
+            <button
+              type="button"
+              onClick={() => {
+                const tabs: FormTab[] = ['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'];
+                const idx = tabs.indexOf(activeTab);
+                setActiveTab(tabs[Math.max(0, idx - 1)]);
+                window.scrollTo({ top: 0, behavior: 'smooth' });
+              }}
+              className="flex-1 sm:flex-none min-h-[48px] px-5 py-3 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 active-scale transition-all whitespace-nowrap"
+            >
+              <ArrowLeft size={16} /> Anterior
+            </button>
+          )}
+          {!readOnly && (
+            <button
+              type="button"
+              onClick={handleSaveManualDraft}
+              className="flex-1 sm:flex-none min-h-[48px] px-5 py-3 bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-900 rounded-2xl font-bold text-xs flex items-center justify-center gap-2 active-scale transition-all whitespace-nowrap"
+            >
+              <Save size={16} /> Rascunho
+            </button>
+          )}
+        </div>
         {activeTab !== 'RESUMO' ? (
           <button
             type="button"
@@ -1486,8 +1949,9 @@ export const ReportForm: React.FC<ReportFormProps> = ({
               const tabs: FormTab[] = ['RECEITAS', 'DESPESAS', 'ANEXOS', 'RESUMO'];
               const idx = tabs.indexOf(activeTab);
               setActiveTab(tabs[idx + 1]);
+              window.scrollTo({ top: 0, behavior: 'smooth' });
             }}
-            className="flex-1 min-h-[52px] py-3.5 sm:py-5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl shadow-blue-200 transition-all"
+            className="flex-1 min-h-[50px] py-3.5 bg-[#1d4ed8] hover:bg-blue-800 text-white rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active-scale shadow-md transition-all"
           >
             Próxima Etapa <ArrowRight size={18} />
           </button>
@@ -1496,10 +1960,10 @@ export const ReportForm: React.FC<ReportFormProps> = ({
             type="button"
             onClick={handleSubmit}
             disabled={isSaving || (readOnly && session.role !== 'ADMIN')}
-            className={`flex-1 min-h-[52px] py-3.5 sm:py-5 text-white rounded-2xl sm:rounded-[2rem] font-black text-[11px] uppercase tracking-widest flex items-center justify-center gap-2 active-scale shadow-xl transition-all ${
+            className={`flex-1 min-h-[50px] py-3.5 text-white rounded-2xl font-bold text-sm flex items-center justify-center gap-2 active-scale shadow-md transition-all ${
               readOnly && session.role !== 'ADMIN'
                 ? 'bg-slate-300 shadow-none cursor-not-allowed'
-                : 'bg-[#1d4ed8] hover:bg-blue-800 shadow-blue-200'
+                : 'bg-[#1d4ed8] hover:bg-blue-800'
             }`}
           >
             {isSaving ? (

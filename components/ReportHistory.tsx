@@ -35,6 +35,8 @@ import {
   Sparkles,
   Church,
   Building2,
+  Clock,
+  FolderOpen,
 } from 'lucide-react';
 import { downloadAttachment, downloadAllAttachments } from '../services/attachmentDownloadService';
 import {
@@ -52,12 +54,19 @@ import {
   formatDateBR,
   getCompetenceFromDate,
 } from '../services/reportPdfService';
+import {
+  ReportDraft,
+  getDraftsForSession,
+  deleteReportDraft,
+  formatDraftTime,
+} from '../services/draftService';
 import { PrintableReportView } from './PrintableReportView';
 
 interface ReportHistoryProps {
   session: UserSession;
   onBack: () => void;
   onEdit?: (report: FinancialReport, readOnly?: boolean) => void;
+  onResumeDraft?: (draft: ReportDraft) => void;
   onGoToTrash?: () => void;
   showArchivedOnly?: boolean;
 }
@@ -80,10 +89,14 @@ const MONTHS_LIST = [
 export const ReportHistory: React.FC<ReportHistoryProps> = ({
   session,
   onEdit,
+  onResumeDraft,
   onGoToTrash,
 }) => {
   const now = new Date();
   const [reports, setReports] = useState<FinancialReport[]>([]);
+  const [drafts, setDrafts] = useState<ReportDraft[]>(() =>
+    getDraftsForSession(session.id, session.institution, session.role === 'ADMIN')
+  );
   const [transactions, setTransactions] = useState<DailyTransaction[]>([]);
   const [loading, setLoading] = useState(true);
   const [churchSettings, setChurchSettings] = useState<any>(null);
@@ -108,9 +121,17 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
   const [rangeStartDate, setRangeStartDate] = useState<string>('');
   const [rangeEndDate, setRangeEndDate] = useState<string>('');
 
+  const currentComp = `${String(now.getMonth() + 1).padStart(2, '0')}/${now.getFullYear()}`;
+  const prevDate = new Date(now.getFullYear(), now.getMonth() - 1, 1);
+  const previousComp = `${String(prevDate.getMonth() + 1).padStart(2, '0')}/${prevDate.getFullYear()}`;
+  const currentCompMonthName =
+    MONTHS_LIST[now.getMonth()]?.label.replace(/^\d+\s*-\s*/, '') || currentComp.split('/')[0];
+  const previousCompMonthName =
+    MONTHS_LIST[prevDate.getMonth()]?.label.replace(/^\d+\s*-\s*/, '') || previousComp.split('/')[0];
+
   // 1-Click Competence Modification dialog
   const [editingCompetenceReport, setEditingCompetenceReport] = useState<FinancialReport | null>(null);
-  const [newCompetenceInput, setNewCompetenceInput] = useState<string>('10/2026');
+  const [newCompetenceInput, setNewCompetenceInput] = useState<string>(currentComp);
   const [isSavingCompetence, setIsSavingCompetence] = useState<boolean>(false);
 
   // Selected report for viewing in modal / printing
@@ -180,15 +201,28 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
   useEffect(() => {
     fetchAllData();
     const handleUpdate = () => fetchAllData();
+    const handleDraftsUpdate = () => {
+      setDrafts(getDraftsForSession(session.id, session.institution, session.role === 'ADMIN'));
+    };
     window.addEventListener('reports-updated', handleUpdate);
     window.addEventListener('transactions-updated', handleUpdate);
     window.addEventListener('settings-updated', handleUpdate);
+    window.addEventListener('drafts-updated', handleDraftsUpdate);
+    window.addEventListener('storage', handleDraftsUpdate);
     return () => {
       window.removeEventListener('reports-updated', handleUpdate);
       window.removeEventListener('transactions-updated', handleUpdate);
       window.removeEventListener('settings-updated', handleUpdate);
+      window.removeEventListener('drafts-updated', handleDraftsUpdate);
+      window.removeEventListener('storage', handleDraftsUpdate);
     };
-  }, []);
+  }, [session.id, session.institution, session.role]);
+
+  const handleDeleteDraft = (draftId: string) => {
+    deleteReportDraft(draftId);
+    setDrafts(getDraftsForSession(session.id, session.institution, session.role === 'ADMIN'));
+    setStatusMessage({ type: 'success', text: 'Rascunho removido.' });
+  };
 
   const availableYears = useMemo(() => {
     const yrs = new Set<string>([String(now.getFullYear()), filterYear]);
@@ -830,6 +864,109 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
       {/* ============================================================== */}
       {activeTab === 'NORMAL' && (
         <div className="space-y-4">
+          {/* Seção de Rascunhos Salvos */}
+          {drafts.length > 0 && (
+            <div className="bg-amber-50/70 border border-amber-200/90 rounded-2xl sm:rounded-3xl p-4 sm:p-5 space-y-3 print:hidden">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="p-2 bg-amber-100 text-amber-800 rounded-xl shrink-0">
+                    <FolderOpen size={17} />
+                  </div>
+                  <div className="min-w-0">
+                    <h3 className="text-xs sm:text-sm font-black text-slate-900 uppercase tracking-tight">
+                      Rascunhos Salvos ({drafts.length})
+                    </h3>
+                    <p className="text-[11px] font-semibold text-slate-600 leading-snug">
+                      Continue de onde parou sem perder os dados preenchidos.
+                    </p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+                {drafts.map((draft) => {
+                  const draftDateFormatted = draft.date ? formatDateBR(draft.date) : 'Sem data';
+                  return (
+                    <div
+                      key={draft.id}
+                      className="bg-white rounded-2xl border border-amber-200/80 p-3.5 sm:p-4 flex flex-col justify-between gap-3 shadow-2xs"
+                    >
+                      <div className="space-y-1">
+                        <div className="flex items-center justify-between gap-2 text-[10px] font-bold text-slate-500">
+                          <span className="uppercase tracking-wider text-amber-700 font-black">
+                            {draft.kind === 'AUTO' ? 'Salvo automaticamente' : 'Rascunho manual'}
+                          </span>
+                          <span className="inline-flex items-center gap-1 shrink-0 tabular-nums">
+                            <Clock size={11} className="text-slate-400" />
+                            {formatDraftTime(draft.updatedAt)}
+                          </span>
+                        </div>
+
+                        <h4 className="text-sm font-black text-slate-900 uppercase tracking-tight truncate">
+                          {draft.institutionName || session.institution}
+                        </h4>
+
+                        <p className="text-[11px] font-semibold text-slate-500">
+                          Data {draftDateFormatted} · Comp. {draft.competence || 'Atual'}
+                        </p>
+                      </div>
+
+                      <div className="grid grid-cols-3 gap-2 bg-slate-50 rounded-xl px-2.5 py-2 border border-slate-100 text-center">
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            Entradas
+                          </span>
+                          <span className="text-xs font-black text-emerald-700 tabular-nums block truncate">
+                            {formatBRL(draft.totalRevenue || 0)}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            Saídas
+                          </span>
+                          <span className="text-xs font-black text-rose-600 tabular-nums block truncate">
+                            {formatBRL(draft.totalExpenses || 0)}
+                          </span>
+                        </div>
+                        <div className="min-w-0">
+                          <span className="text-[9px] font-bold uppercase text-slate-400 block">
+                            Saldo
+                          </span>
+                          <span
+                            className={`text-xs font-black tabular-nums block truncate ${
+                              (draft.currentBalance || 0) < 0 ? 'text-rose-600' : 'text-[#1d4ed8]'
+                            }`}
+                          >
+                            {formatBRL(draft.currentBalance || 0)}
+                          </span>
+                        </div>
+                      </div>
+
+                      <div className="flex items-center gap-2 pt-0.5">
+                        <button
+                          type="button"
+                          onClick={() => onResumeDraft?.(draft)}
+                          className="flex-1 min-h-[44px] flex items-center justify-center gap-1.5 px-3.5 py-2 bg-[#1d4ed8] text-white rounded-xl text-xs font-black uppercase tracking-wider hover:bg-blue-800 transition-all active-scale"
+                        >
+                          <Edit3 size={14} /> Continuar Rascunho
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteDraft(draft.id)}
+                          className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-slate-50 text-slate-400 hover:text-rose-600 hover:bg-rose-50 rounded-xl border border-slate-200 transition-all active-scale"
+                          title="Excluir rascunho"
+                          aria-label="Excluir rascunho"
+                        >
+                          <Trash2 size={15} />
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
+          )}
+
           <div className="flex flex-wrap items-center justify-between gap-2 px-2">
             <span className="text-[10px] font-black text-slate-500 uppercase tracking-widest">
               Exibindo {filteredReports.length}
@@ -917,7 +1054,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                               type="button"
                               onClick={() => {
                                 setEditingCompetenceReport(report);
-                                setNewCompetenceInput(activeComp !== 'N/D' ? activeComp : '10/2026');
+                                setNewCompetenceInput(activeComp !== 'N/D' ? activeComp : currentComp);
                               }}
                               className="text-[9px] font-black uppercase px-2.5 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-300 hover:bg-indigo-600 hover:text-white transition-all"
                               title="Alterar o mês de competência deste relatório"
@@ -1176,21 +1313,21 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
             </div>
           </div>
 
-          <div className="bg-white p-4 rounded-2xl border border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <span className="text-[10px] font-black text-slate-600 uppercase tracking-wider">
+          <div className="bg-white p-3.5 sm:p-4 rounded-2xl border border-slate-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <span className="text-[11px] sm:text-[10px] font-black text-slate-600 uppercase tracking-wider leading-snug">
               Consolidação Geral: <span className="text-[#1d4ed8]">{competenceLabel}</span>
               {(rangeStartDate || rangeEndDate) && (
-                <span className="ml-2 text-indigo-700 font-bold">
+                <span className="block sm:inline sm:ml-2 text-indigo-700 font-bold">
                   (Período: {formatDateBR(rangeStartDate) || 'Início'} a {formatDateBR(rangeEndDate) || 'Fim'})
                 </span>
               )}
             </span>
 
-            <div className="flex items-center gap-2">
+            <div className="grid grid-cols-2 sm:flex items-center gap-2">
               <button
                 type="button"
                 onClick={handleCopyConsolidatedText}
-                className="flex items-center gap-1.5 px-3 py-2 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-blue-100 transition-all"
+                className="min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3 py-2 bg-blue-50 text-[#1d4ed8] border border-blue-200 rounded-xl text-[10px] sm:text-[9px] font-black uppercase tracking-wider hover:bg-blue-100 transition-all active-scale"
               >
                 {copiedNotice ? <CheckCircle size={13} /> : <Copy size={13} />}
                 {copiedNotice ? 'Copiado!' : 'Copiar Texto'}
@@ -1199,7 +1336,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               <button
                 type="button"
                 onClick={() => window.print()}
-                className="flex items-center gap-1.5 px-3 py-2 bg-slate-900 text-white rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-slate-800 transition-all shadow-sm"
+                className="min-h-[42px] sm:min-h-0 flex items-center justify-center gap-1.5 px-3 py-2 bg-slate-900 text-white rounded-xl text-[10px] sm:text-[9px] font-black uppercase tracking-wider hover:bg-slate-800 transition-all shadow-sm active-scale"
               >
                 <Printer size={13} /> Imprimir
               </button>
@@ -1207,9 +1344,9 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               <button
                 type="button"
                 onClick={handleDownloadConsolidatedPDF}
-                className="flex items-center gap-1.5 px-4 py-2 bg-[#1d4ed8] text-white rounded-xl text-[9px] font-black uppercase tracking-widest hover:bg-blue-800 transition-all shadow-sm"
+                className="col-span-2 sm:col-span-1 min-h-[44px] sm:min-h-0 flex items-center justify-center gap-1.5 px-4 py-2 bg-[#1d4ed8] text-white rounded-xl text-[10px] sm:text-[9px] font-black uppercase tracking-wider hover:bg-blue-800 transition-all shadow-sm active-scale"
               >
-                <FileDown size={13} /> Baixar PDF Consolidado
+                <FileDown size={14} /> Baixar PDF Consolidado
               </button>
             </div>
           </div>
@@ -1305,7 +1442,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
             </div>
 
             {/* Conteúdo do Relatório Normal no Modal */}
-            <div className="flex-1 overflow-y-auto p-3 sm:p-6 bg-slate-100/60 space-y-5 pb-safe">
+            <div className="flex-1 overflow-y-auto p-2.5 sm:p-6 bg-slate-100/60 space-y-4 sm:space-y-5 pb-safe">
               <PrintableReportView
                 report={mapToNormalReportData(viewingReport)}
                 settings={churchSettings}
@@ -1562,10 +1699,10 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
               </label>
               <div className="grid grid-cols-2 gap-2">
                 <select
-                  value={newCompetenceInput.split('/')[0] || '10'}
+                  value={newCompetenceInput.split('/')[0] || currentComp.split('/')[0]}
                   onChange={(e) => {
                     const m = e.target.value;
-                    const y = newCompetenceInput.split('/')[1] || '2026';
+                    const y = newCompetenceInput.split('/')[1] || String(now.getFullYear());
                     setNewCompetenceInput(`${m}/${y}`);
                   }}
                   className="bg-white border border-slate-200 rounded-xl p-2.5 text-xs font-black text-slate-900 outline-none focus:border-indigo-600"
@@ -1584,42 +1721,53 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                   <option value="12">12 - Dezembro</option>
                 </select>
                 <select
-                  value={newCompetenceInput.split('/')[1] || '2026'}
+                  value={newCompetenceInput.split('/')[1] || String(now.getFullYear())}
                   onChange={(e) => {
                     const y = e.target.value;
-                    const m = newCompetenceInput.split('/')[0] || '10';
+                    const m = newCompetenceInput.split('/')[0] || currentComp.split('/')[0];
                     setNewCompetenceInput(`${m}/${y}`);
                   }}
                   className="bg-white border border-slate-200 rounded-xl p-2.5 text-xs font-black text-slate-900 outline-none focus:border-indigo-600"
                 >
-                  <option value="2025">2025</option>
-                  <option value="2026">2026</option>
-                  <option value="2027">2027</option>
+                  {Array.from(
+                    new Set([
+                      String(now.getFullYear() - 1),
+                      String(now.getFullYear()),
+                      String(now.getFullYear() + 1),
+                      newCompetenceInput.split('/')[1] || String(now.getFullYear()),
+                    ])
+                  )
+                    .sort()
+                    .map((yr) => (
+                      <option key={yr} value={yr}>
+                        {yr}
+                      </option>
+                    ))}
                 </select>
               </div>
 
               <div className="flex items-center gap-1.5 pt-1 flex-wrap">
                 <button
                   type="button"
-                  onClick={() => setNewCompetenceInput('10/2026')}
+                  onClick={() => setNewCompetenceInput(currentComp)}
                   className={`text-[8px] font-black uppercase px-2 py-1 rounded-lg border transition-all ${
-                    newCompetenceInput === '10/2026'
+                    newCompetenceInput === currentComp
                       ? 'bg-indigo-600 text-white border-indigo-700'
                       : 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'
                   }`}
                 >
-                  Definir Outubro/2026 (Semana Passada)
+                  {currentCompMonthName}/{now.getFullYear()} (Mês Atual)
                 </button>
                 <button
                   type="button"
-                  onClick={() => setNewCompetenceInput('11/2026')}
+                  onClick={() => setNewCompetenceInput(previousComp)}
                   className={`text-[8px] font-black uppercase px-2 py-1 rounded-lg border transition-all ${
-                    newCompetenceInput === '11/2026'
+                    newCompetenceInput === previousComp
                       ? 'bg-indigo-600 text-white border-indigo-700'
                       : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
                   }`}
                 >
-                  Novembro/2026
+                  {previousCompMonthName}/{prevDate.getFullYear()} (Anterior)
                 </button>
               </div>
             </div>
@@ -1695,7 +1843,7 @@ export const ReportHistory: React.FC<ReportHistoryProps> = ({
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-auto p-3 sm:p-6 bg-slate-100/50 pb-safe">
+            <div className="flex-1 overflow-auto p-2.5 sm:p-6 bg-slate-100/50 pb-safe">
               <PrintableReportView
                 report={convertCongregationConsolidatedToOfficialReport(congregationMonthConsolidated, churchSettings)}
                 settings={churchSettings}
